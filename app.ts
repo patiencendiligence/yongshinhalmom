@@ -786,6 +786,16 @@ app.post("/api/generate-dream", async (req, res) => {
       return res.status(400).json({ error: "dreamText is required" });
     }
 
+    if (isMaliciousInput(dreamText)) {
+      console.warn("[Security Guard Dream] Malicious input or prompt injection attempt detected!");
+      return res.json({
+        summary: "어느 안전이라고 장난질인게냐!",
+        dreamAnalysis: "어느 안전이라고 장난질인게냐! 어디서 사악한 조작이나 속임수로 할멈을 현혹하려 드느냐!",
+        realityConnection: "간사한 꾀와 장난질은 당장 거두고 바른 마음으로 다시 오게나.",
+        luckyAdvice: "소금 한 뼘을 쥐고 마음을 가라앉히게나."
+      });
+    }
+
     const apiKey = getApiKey();
     const dreamReportTemplate = process.env.DREAM_REPORT || process.env.VITE_DREAM_REPORT || "";
 

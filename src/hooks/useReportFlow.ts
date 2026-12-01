@@ -19,7 +19,10 @@ export function useReportFlow(
   const [report, setReport] = useState<ReportResult | null>(null);
   const [isUpgradingDetail, setIsUpgradingDetail] = useState(false);
   const [preFilledData, setPreFilledData] = useState<any>(null);
+  const [flowError, setFlowError] = useState<string | null>(null);
   const navigate = useNavigate();
+
+  const clearFlowError = useCallback(() => setFlowError(null), []);
 
   // Restore state after redirect or reload
   useEffect(() => {
@@ -87,6 +90,7 @@ export function useReportFlow(
   }, [state, userData, report, login]);
 
   const handleChoice = async (level: 'simple' | 'detailed', overridenData?: any) => {
+    setFlowError(null);
     let activeData = overridenData || userData;
     
     // Attempt session recovery if direct data is missing
@@ -200,6 +204,7 @@ export function useReportFlow(
             const dayStr = String(d.getDate()).padStart(2, "0");
             const todayStr = `${yearStr}-${monthStr}-${dayStr}`;
 
+            localStorage.setItem("yongshin_last_question_asked_date", todayStr);
             localStorage.setItem("yongshin_today_custom_question", JSON.stringify({
               date: todayStr,
               question: activeData.customQuestion,
@@ -241,14 +246,14 @@ export function useReportFlow(
       if (isQuota) msg = (translations[lang] as any).quotaExceeded;
       if (isTimeout) msg = error.message;
 
-      // Small delay to ensure state transition is visible before alert blocks
-      setTimeout(() => alert(msg), 200);
+      setFlowError(msg);
     } finally {
       setIsUpgradingDetail(false);
     }
   };
 
   const handleReset = () => {
+    setFlowError(null);
     setReport(null);
     setUserData(null);
     setPreFilledData(null);
@@ -334,6 +339,8 @@ export function useReportFlow(
     isUpgradingDetail,
     setIsUpgradingDetail,
     preFilledData,
+    flowError,
+    clearFlowError,
     loginAndPersist,
     handleChoice,
     handleReset,

@@ -90,11 +90,6 @@ export default function InputForm({ onSubmit, initialData, lang, onLoadSavedQna 
       return;
     }
 
-    if (isAskingQuestion && formData.customQuestion.trim()) {
-      const todayStr = getTodayStr();
-      localStorage.setItem("yongshin_last_question_asked_date", todayStr);
-    }
-
     onSubmit(formData);
   };
 

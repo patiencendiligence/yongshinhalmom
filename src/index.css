@@ -108,3 +108,601 @@ p {
     word-break: keep-all;
     line-height: 1.5em;
 }
+
+/* ==========================================================================
+   Mobile / <=768px Game UI Scoped Styles
+   ========================================================================== */
+.game-shell {
+  --g-bg: #e9dcc3;
+  --g-panel: #f7efdf;
+  --g-ink: #2b2118;
+  --g-sub: #6b5846;
+  --g-red: #a8322d;
+  --g-gold: #c9973e;
+  --g-field: #fffaf0;
+  --g-line: #d9c6a3;
+  --g-glass: rgba(255, 255, 255, 0.42);
+  --g-glass-line: rgba(255, 255, 255, 0.75);
+  --g-glass-sh: rgba(80, 50, 30, 0.16);
+  color-scheme: light;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  background: var(--g-bg);
+  color: var(--g-ink);
+  font-family: "Gowun Batang", Georgia, "Noto Serif KR", serif;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  overflow: hidden;
+}
+
+.game-shell[data-theme="dark"] {
+  --g-bg: #000000;
+  --g-panel: #000000;
+  --g-ink: #ffffff;
+  --g-sub: rgba(255, 255, 255, 0.55);
+  --g-red: #00f2ff;
+  --g-gold: rgba(255, 255, 255, 0.2);
+  --g-field: rgba(255, 255, 255, 0.04);
+  --g-line: rgba(255, 255, 255, 0.14);
+  --g-glass: rgba(255, 255, 255, 0.04);
+  --g-glass-line: rgba(255, 255, 255, 0.16);
+  --g-glass-sh: rgba(0, 0, 0, 0.5);
+  color-scheme: dark;
+}
+
+.game-shell *,
+.game-shell *::before,
+.game-shell *::after {
+  box-sizing: border-box;
+}
+
+.game-stage {
+  position: relative;
+  flex: 0 0 48%;
+  overflow: hidden;
+  background: #3a2c20;
+}
+
+.game-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: 50% 56%;
+  filter: brightness(0.92);
+}
+
+.game-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse 60% 62% at 50% 58%,
+    rgba(255, 214, 150, 0.42),
+    rgba(255, 214, 150, 0) 72%
+  );
+}
+
+.game-glow.busy {
+  opacity: 1;
+  animation: game-flicker 0.7s ease-in-out infinite alternate;
+}
+
+.game-floor {
+  position: absolute;
+  left: 50%;
+  bottom: 1%;
+  width: 44%;
+  height: 5%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: rgba(60, 35, 20, 0.35);
+  filter: blur(6px);
+}
+
+.game-npc {
+  position: absolute;
+  left: 50%;
+  bottom: calc(3% - 95px);
+  height: 83.21%;
+  aspect-ratio: 800 / 631;
+  transform: translateX(-50%);
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  animation: game-float 3.4s ease-in-out infinite alternate;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.game-npc img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.25s;
+  pointer-events: none;
+}
+
+.game-npc img.on {
+  opacity: 1;
+}
+
+.game-npc.jig {
+  animation: game-shake 0.12s linear 5;
+}
+
+.game-npc.cast img.on {
+  transform-origin: 50% 100%;
+  animation: game-cast 1.3s ease-in-out infinite alternate;
+}
+
+.game-table {
+  position: absolute;
+  left: 50%;
+  bottom: -95px;
+  height: 40%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  filter: drop-shadow(0 6px 10px rgba(30, 15, 5, 0.35));
+}
+
+@keyframes game-float {
+  from {
+    transform: translateX(-50%) translateY(0);
+  }
+  to {
+    transform: translateX(-50%) translateY(-4px);
+  }
+}
+
+@keyframes game-shake {
+  0%,
+  100% {
+    transform: translateX(-50%) rotate(-1.6deg);
+  }
+  50% {
+    transform: translateX(-50%) rotate(1.6deg);
+  }
+}
+
+@keyframes game-flicker {
+  to {
+    opacity: 0.45;
+  }
+}
+
+@keyframes game-cast {
+  to {
+    transform: scale(1.035);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-npc,
+  .game-npc.jig,
+  .game-npc.cast img.on,
+  .game-glow.busy {
+    animation: none;
+  }
+}
+
+.game-bubble {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(88%, 480px);
+  padding: 10px 18px;
+  border: 1.5px solid rgba(70, 48, 30, 0.6);
+  border-radius: 16px;
+  background: #fffbf2;
+  color: #2b2118;
+  opacity: 0.94;
+  font-size: 1.02rem;
+  line-height: 1.65;
+  text-align: center;
+  cursor: pointer;
+  z-index: 3;
+  word-break: keep-all;
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.game-bubble.is-hidden {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-6px);
+  pointer-events: none;
+}
+
+.game-bubble b {
+  font-weight: 700;
+  margin-right: 0.35em;
+}
+
+.game-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -8px;
+  width: 14px;
+  height: 14px;
+  background: #fffbf2;
+  border: 1.5px solid rgba(70, 48, 30, 0.6);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.game-stage-pill {
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  position: absolute;
+  bottom: 10px;
+  font: inherit;
+  font-size: 0.78rem;
+  min-height: 36px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: rgba(30, 20, 12, 0.62);
+  color: #fff4e0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 4;
+}
+
+.game-panel {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background:
+    radial-gradient(circle at 12% 8%, rgba(168, 50, 45, 0.28), transparent 46%),
+    radial-gradient(circle at 92% 40%, rgba(201, 151, 62, 0.32), transparent 48%),
+    radial-gradient(circle at 30% 100%, rgba(168, 50, 45, 0.18), transparent 50%),
+    var(--g-panel);
+  border-top: 3px solid var(--g-gold);
+  padding: 18px clamp(18px, 5vw, 40px) 28px;
+}
+
+.game-inner {
+  max-width: 600px;
+  margin: 0 auto;
+}
+
+.game-btn,
+.game-card,
+.game-seg span {
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow:
+    0 8px 22px var(--g-glass-sh),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  border-radius: 14px;
+}
+
+.game-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 48px;
+  font: inherit;
+  font-weight: 700;
+  font-size: 1.02rem;
+  padding: 13px 16px;
+  margin: 0 0 10px;
+  background: rgba(168, 50, 45, 0.85);
+  border: 1px solid var(--g-glass-line);
+  color: #fff;
+  cursor: pointer;
+  text-align: center;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.game-btn:active {
+  transform: scale(0.985);
+}
+
+.game-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.game-btn.ghost {
+  background: var(--g-glass);
+  border: 1px solid var(--g-glass-line);
+  color: var(--g-ink);
+}
+
+.game-lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  min-height: 38px;
+  border-radius: 99px;
+  border: 1px solid var(--g-glass-line);
+  background: var(--g-glass);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow:
+    0 6px 18px var(--g-glass-sh),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--g-ink);
+  cursor: pointer;
+}
+
+.game-lang span {
+  padding: 4px 11px;
+  border-radius: 99px;
+  color: var(--g-sub);
+}
+
+.game-lang span.on {
+  background: rgba(168, 50, 45, 0.85);
+  color: #fff;
+  font-weight: 700;
+}
+
+.game-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  justify-content: center;
+  margin-top: 6px;
+}
+
+.game-link {
+  font: inherit;
+  font-size: 0.92rem;
+  background: none;
+  border: 0;
+  color: var(--g-sub);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  padding: 8px 6px;
+  min-height: 40px;
+}
+
+.game-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 54px;
+  font: inherit;
+  text-align: left;
+  padding: 13px 15px;
+  background: var(--g-glass);
+  border: 1px solid var(--g-glass-line);
+  color: var(--g-ink);
+  cursor: pointer;
+}
+
+.game-card b {
+  font-size: 1.02rem;
+}
+
+.game-card span {
+  color: var(--g-sub);
+  font-size: 0.86rem;
+}
+
+.game-field {
+  margin: 0 0 12px;
+}
+
+.game-field > label,
+.game-field > legend {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--g-sub);
+  margin: 0 0 5px;
+  padding: 0;
+}
+
+fieldset.game-field {
+  border: 0;
+  padding: 0;
+  margin: 0 0 12px;
+}
+
+.game-shell input[type="text"],
+.game-shell input[type="date"],
+.game-shell input[type="time"],
+.game-shell textarea {
+  width: 100%;
+  font: inherit;
+  font-size: 1rem;
+  padding: 10px 12px;
+  min-height: 44px;
+  border: 1.5px solid var(--g-line);
+  background: var(--g-field);
+  color: var(--g-ink);
+  border-radius: 6px;
+}
+
+.game-shell textarea {
+  min-height: 96px;
+  resize: vertical;
+}
+
+.game-seg {
+  display: flex;
+  gap: 8px;
+}
+
+.game-seg label {
+  flex: 1;
+  position: relative;
+}
+
+.game-seg input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.game-seg span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  text-align: center;
+  padding: 9px;
+  background: var(--g-glass);
+  border: 1px solid var(--g-glass-line);
+  color: var(--g-ink);
+  cursor: pointer;
+}
+
+.game-seg input:checked + span {
+  border-color: var(--g-red);
+  color: var(--g-red);
+  font-weight: 700;
+  background: var(--g-field);
+}
+
+.game-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.game-chk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.88rem;
+  color: var(--g-sub);
+  margin-top: 6px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+.game-note {
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  border-left: 3px solid var(--g-gold);
+  background: var(--g-field);
+  font-size: 0.92rem;
+  color: var(--g-ink);
+  line-height: 1.6;
+  border-radius: 0 8px 8px 0;
+}
+
+.game-shell button:focus-visible,
+.game-shell input:focus-visible,
+.game-shell textarea:focus-visible,
+.game-shell .game-seg input:focus-visible + span {
+  outline: 3px solid var(--g-gold);
+  outline-offset: 2px;
+}
+
+@media (min-width: 900px) {
+  .game-stage {
+    flex-basis: 58%;
+  }
+  .game-bubble {
+    font-size: 1.15rem;
+  }
+}
+
+/* Dark theme overrides matching existing app dark aesthetic */
+.game-shell[data-theme="dark"] .game-panel {
+  background: #000000;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.game-shell[data-theme="dark"] .game-btn {
+  background: linear-gradient(
+    135deg,
+    rgba(0, 242, 255, 0.12),
+    rgba(157, 0, 255, 0.12),
+    rgba(255, 0, 255, 0.12)
+  );
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  box-shadow: 0 0 20px rgba(157, 0, 255, 0.14);
+}
+
+.game-shell[data-theme="dark"] .game-btn.ghost {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.game-shell[data-theme="dark"] .game-card {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.game-shell[data-theme="dark"] .game-card span {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.game-shell[data-theme="dark"] .game-seg span {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+
+.game-shell[data-theme="dark"] .game-seg input:checked + span {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+}
+
+.game-shell[data-theme="dark"] .game-lang {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.7);
+  box-shadow: none;
+}
+
+.game-shell[data-theme="dark"] .game-lang span {
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.game-shell[data-theme="dark"] .game-lang span.on {
+  background: #ffffff;
+  color: #000000;
+}
+
+.game-shell[data-theme="dark"] .game-link {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.game-shell[data-theme="dark"] .game-link:hover {
+  color: #ffffff;
+}
+
+.game-shell[data-theme="dark"] .game-note {
+  background: rgba(255, 255, 255, 0.04);
+  border-left-color: #00f2ff;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.game-shell[data-theme="dark"] .game-stage-pill {
+  background: rgba(0, 0, 0, 0.65);
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+

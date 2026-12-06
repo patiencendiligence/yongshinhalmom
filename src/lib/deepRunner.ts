@@ -27,7 +27,7 @@ export interface DeepRunnerDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-const FATAL = new Set([401, 402, 403, 404]);
+const FATAL = new Set([400, 401, 402, 403, 404]);
 
 export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate | null> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -35,7 +35,23 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
   const retries = deps.retries ?? 2;
 
   const outline = await deps.fetchOutline();
-  if (!outline.enabled || outline.count < 1) return null;
+  if (!outline.enabled || outline.count < 1) {
+    const unavailable: DeepUpdate = {
+      analysis: {},
+      keys: [],
+      complete: false,
+      progress: {
+        total: 1,
+        done: 0,
+        failed: [0],
+        running: false,
+        titles: [],
+        error: "deep reading unavailable",
+      },
+    };
+    if (!deps.isCancelled()) deps.onUpdate(unavailable);
+    return null;
+  }
   const total = outline.count;
   const store = deps.load();
   store.sections = store.sections || {};
@@ -63,14 +79,14 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
   publish(true);
   if (deps.isCancelled()) return null;
 
-  const withRetry = async <T,>(task: () => Promise<T>): Promise<T> => {
+  const withRetry = async <T,>(task: () => Promise<T>, maxRetries = retries): Promise<T> => {
     let lastError: unknown;
-    for (let attempt = 0; attempt <= retries; attempt++) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (deps.isCancelled()) throw new Error("cancelled");
       try { return await task(); } catch (e: any) {
         lastError = e;
-        if (e instanceof DeepApiError && FATAL.has(e.status)) throw e;
-        if (attempt < retries) await sleep(1500 * (attempt + 1));
+        if (e instanceof DeepApiError && (FATAL.has(e.status) || e.status === 504 || e.message === "timeout")) throw e;
+        if (attempt < maxRetries) await sleep(1500 * (attempt + 1));
       }
     }
     throw lastError;
@@ -78,7 +94,7 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
 
   try {
     if (!store.memo) {
-      store.memo = await withRetry(() => deps.fetchMemo());
+      store.memo = await withRetry(() => deps.fetchMemo(), Math.min(retries, 1));
       deps.save(store);
     }
     const memo = store.memo!;

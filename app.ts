@@ -427,15 +427,149 @@ function deepVars(pillars: any, lang: string) {
   return { nowYear, vars, titles };
 }
 
-async function generateDeepJson(prompt: string, system: string): Promise<any | null> {
-  const parsed = await regenerateWithGemini(prompt, system, "");
-  if (parsed) return parsed;
-  try {
-    const text = await tryOpenAI(prompt, system);
-    return text ? cleanAndParseJSON(text) : null;
-  } catch {
-    return null;
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    promise.then(
+      (val) => {
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function flattenDeepValue(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value)) {
+    return value.map((item) => flattenDeepValue(item)).filter(Boolean).join("\n\n");
   }
+  if (value && typeof value === "object") {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([k, v]) => {
+        const text = flattenDeepValue(v);
+        return text ? `**${k}**\n${text}` : "";
+      })
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  return "";
+}
+
+function extractDeepSectionContent(parsed: any, rawText: string): string {
+  if (parsed && typeof parsed === "object") {
+    const keys = ["content", "text", "body", "section", "analysis", "paragraphs", "report", "answer"];
+    for (const k of keys) {
+      const candidate = flattenDeepValue(parsed[k]);
+      if (candidate.length >= 200) return candidate;
+    }
+    if (Array.isArray(parsed.sections) && parsed.sections.length > 0) {
+      const joined = parsed.sections
+        .map((s: any) => flattenDeepValue(s?.content ?? s?.text ?? s?.body ?? s))
+        .filter(Boolean)
+        .join("\n\n");
+      if (joined.length >= 200) return joined;
+    }
+    const skip = new Set(["title", "index", "sectionNumber", "sectionTotal", "id", "status"]);
+    const combined = Object.entries(parsed)
+      .filter(([k]) => !skip.has(k))
+      .map(([, v]) => flattenDeepValue(v))
+      .filter(Boolean)
+      .join("\n\n");
+    if (combined.length >= 200) return combined;
+  }
+  const cleanedRaw = String(rawText || "")
+    .replace(/^```(?:json|markdown|md)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+  if (cleanedRaw && !cleanedRaw.startsWith("{") && cleanedRaw.length >= 200) {
+    return cleanedRaw;
+  }
+  return "";
+}
+
+async function generateDeepResult(
+  prompt: string,
+  system: string,
+  budgetMs = 45000
+): Promise<{ parsed: any | null; rawText: string; lastError: string }> {
+  const startedAt = Date.now();
+  const apiKey = getApiKey();
+  let lastText = "";
+  let lastError = "";
+
+  if (apiKey) {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+
+    for (const modelName of MODELS_TO_TRY) {
+      const elapsed = Date.now() - startedAt;
+      const remaining = budgetMs - elapsed;
+      if (remaining < 6000) break;
+      const callTimeoutMs = Math.min(20000, remaining);
+
+      try {
+        const config: Record<string, any> = {
+          systemInstruction: system,
+          responseMimeType: "application/json",
+        };
+        if (!modelName.startsWith("gemini-4-")) {
+          config.temperature = 0.1;
+        }
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config,
+          }),
+          callTimeoutMs,
+          `Gemini ${modelName}`
+        );
+        const text = response.text || "";
+        if (text) {
+          lastText = text;
+          try {
+            const parsed = cleanAndParseJSON(text);
+            if (parsed) return { parsed, rawText: text, lastError: "" };
+          } catch (parseErr: any) {
+            lastError = parseErr?.message || String(parseErr);
+            console.warn(`[Deep Gen] ${modelName} JSON parse fallback (${text.length} chars):`, lastError);
+          }
+        }
+      } catch (e: any) {
+        lastError = e?.message || String(e);
+        console.error(`[Deep Gen] ${modelName} failed:`, lastError);
+      }
+    }
+  } else {
+    lastError = "GEMINI_API_KEY missing";
+  }
+
+  try {
+    const text = await withTimeout(tryOpenAI(prompt, system, 20000), 22000, "OpenAI gpt-4o-mini");
+    if (text) {
+      lastText = text;
+      try {
+        const parsed = cleanAndParseJSON(text);
+        if (parsed) return { parsed, rawText: text, lastError: "" };
+      } catch (parseErr: any) {
+        lastError = parseErr?.message || String(parseErr);
+      }
+    }
+  } catch (err: any) {
+    const msg = err?.message || String(err);
+    lastError = lastError ? `${lastError} | OpenAI: ${msg}` : msg;
+    console.error("[Deep Gen] OpenAI fallback failed:", msg);
+  }
+
+  return { parsed: null, rawText: lastText, lastError };
 }
 
 // Validates the request (config, malicious input, paid access, pillars). Sends the error response itself.
@@ -445,7 +579,7 @@ async function deepGate(req: any, res: any): Promise<{ pillars: any; lang: strin
     res.status(404).json({ error: "deep reading is not configured" });
     return null;
   }
-  if (isMaliciousInput(req.body)) {
+  if (isMaliciousInput({ pillars: req.body?.pillars, lang: req.body?.lang, index: req.body?.index })) {
     res.status(400).json({ error: "invalid input" });
     return null;
   }
@@ -488,9 +622,19 @@ app.post("/api/deep/memo", async (req, res) => {
     const { vars } = deepVars(gate.pillars, gate.lang);
     const system = renderPromptTokens(`${PAID_SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`, vars, gate.lang);
     const prompt = `${renderPromptTokens(PROMPT_PAID_V2_TEMPLATE, vars, gate.lang)}\n\n${renderPromptTokens(PROMPT_PAID_V2_MEMO, vars, gate.lang)}`;
-    const parsed = await generateDeepJson(prompt, system);
-    const memo = sanitizeMemo(parsed?.memo ?? parsed?.content);
-    if (!memo) return res.status(502).json({ error: "memo generation failed" });
+    const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 38000);
+    const memoSource =
+      parsed?.memo ??
+      parsed?.content ??
+      parsed?.summary ??
+      parsed?.notes ??
+      parsed?.text ??
+      (parsed && typeof parsed === "object" ? parsed : rawText);
+    const memo = sanitizeMemo(memoSource);
+    if (!memo) {
+      console.error("[Deep Memo] Failed to produce memo:", lastError || `rawLength=${rawText.length}`);
+      return res.status(502).json({ error: lastError ? `memo generation failed: ${lastError}` : "memo generation failed" });
+    }
     res.json({ memo });
   } catch (err) {
     console.error("[Deep Memo] Error:", err);
@@ -525,9 +669,12 @@ app.post("/api/deep/section", async (req, res) => {
     const prompt = `${renderPromptTokens(PROMPT_PAID_V2_TEMPLATE, vars, gate.lang)}\n\n${renderPromptTokens(PROMPT_PAID_V2_SECTION, sectionVars, gate.lang)}`;
 
     const startedAt = Date.now();
-    let parsed = await generateDeepJson(prompt, system);
-    let content = typeof parsed?.content === "string" ? parsed.content.trim() : "";
-    if (content.length < 200) return res.status(502).json({ error: "section generation failed" });
+    const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 45000);
+    let content = extractDeepSectionContent(parsed, rawText).trim();
+    if (content.length < 200) {
+      console.error(`[Deep Section ${index}] Failed:`, lastError || `contentLength=${content.length}`);
+      return res.status(502).json({ error: lastError ? `section generation failed: ${lastError}` : "section generation failed" });
+    }
 
     const fixed: any = await fixForeignGanji({
       parsed: { title, content },
@@ -683,13 +830,13 @@ function getApiKey() {
   return String(key).replace(/['"\\\r\n\t]+/g, '').trim();
 }
 
-async function tryOpenAI(prompt: string, systemInstruction: string): Promise<string> {
+async function tryOpenAI(prompt: string, systemInstruction: string, timeoutMs = 25000): Promise<string> {
   const openAiKey = process.env.OPENAI_API_KEY || "";
   const cleanedKey = String(openAiKey).replace(/['"\\\r\n\t]+/g, '').trim();
   if (!cleanedKey) {
     throw new Error("OpenAI API key missing from environment");
   }
-  const openai = new OpenAI({ apiKey: cleanedKey });
+  const openai = new OpenAI({ apiKey: cleanedKey, timeout: timeoutMs });
   console.log("[OpenAI Fallback] Initiating ChatGPT request with gpt-4o-mini...");
   const completion = await openai.chat.completions.create({
     model: "gpt-4o-mini",
@@ -740,14 +887,29 @@ function buildPromptVars(pillars: any, lang: string, extra: Record<string, strin
 async function regenerateWithGemini(prompt: string, systemInstruction: string, note: string): Promise<any | null> {
   const apiKey = getApiKey();
   if (!apiKey) return null;
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+  const contents = note ? `${prompt}\n\n${note}` : prompt;
   for (const modelName of MODELS_TO_TRY) {
     try {
-      const response = await ai.models.generateContent({
-        model: modelName,
-        contents: `${prompt}\n\n${note}`,
-        config: { systemInstruction, responseMimeType: "application/json", temperature: 0.1 },
-      });
+      const config: Record<string, any> = {
+        systemInstruction,
+        responseMimeType: "application/json",
+      };
+      if (!modelName.startsWith("gemini-4-")) {
+        config.temperature = 0.1;
+      }
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: modelName,
+          contents,
+          config,
+        }),
+        22000,
+        `Ganji Guard ${modelName}`
+      );
       const text = response.text || "";
       const again = text ? cleanAndParseJSON(text) : null;
       if (again) return again;

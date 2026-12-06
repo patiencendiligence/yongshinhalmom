@@ -62,7 +62,23 @@ export function useDeepReading({ report, setReport, userData, lang }: Options) {
           clearDeepStore(run.key);
         }
       },
-    }).catch((e) => console.warn("[Deep] Reading stopped:", e));
+    }).catch((e: any) => {
+      console.warn("[Deep] Reading stopped:", e);
+      if (run.cancelled) return;
+      const errMsg = e?.message ? String(e.message) : "deep reading failed";
+      setReport((prev) =>
+        prev && prev.deepKey === run.key && prev.deepProgress
+          ? {
+              ...prev,
+              deepProgress: {
+                ...prev.deepProgress,
+                running: false,
+                error: prev.deepProgress.error || errMsg,
+              },
+            }
+          : prev
+      );
+    });
   }, [report?.deepKey, report?.deepPending, tick, userData, lang, setReport]);
 
   // stop when the report is cleared or replaced

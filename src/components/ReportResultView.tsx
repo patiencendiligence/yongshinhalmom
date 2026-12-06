@@ -91,6 +91,7 @@ export default function ReportResultView({
     isPaymentModalOpen,
     setIsPaymentModalOpen,
     isCheckingPayment,
+    paymentFeedback,
     isRefreshingDaily,
     isPremiumUser,
     displayDetailed,
@@ -235,6 +236,7 @@ export default function ReportResultView({
               t={t}
               lang={lang}
               isCheckingPayment={isCheckingPayment}
+              paymentFeedback={paymentFeedback}
               isPremiumUser={isPremiumUser}
               handlePayment={handlePayment}
               onUpgrade={onUpgrade}

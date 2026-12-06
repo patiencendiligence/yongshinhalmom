@@ -26,15 +26,20 @@ dotenv.config();
 const app = express();
 const PORT = 3000;
 
+function cleanServerEnv(val: unknown): string {
+  if (!val) return "";
+  return String(val).replace(/^['"]+|['"]+$/g, "").replace(/[\r\n\t]+/g, "").trim();
+}
+
 // Supabase Admin Client holder
 let _supabaseAdmin: any = null;
 
 function getSupabaseAdmin() {
   if (!_supabaseAdmin) {
-    const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const url = cleanServerEnv(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+    const key = cleanServerEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
 
-    if (!url || !key) {
+    if (!url || !key || !/^https?:\/\//i.test(url)) {
       console.error("[Supabase Admin] URL or Key missing", { url: !!url, key: !!key });
       throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.");
     }
@@ -49,6 +54,25 @@ function getSupabaseAdmin() {
     });
   }
   return _supabaseAdmin;
+}
+
+function getSupabaseForUser(token: string) {
+  const url = cleanServerEnv(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
+  const anonKey = cleanServerEnv(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
+  if (!url || !anonKey || !/^https?:\/\//i.test(url)) {
+    throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY are required.");
+  }
+  return createClient(url, anonKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+    global: {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  });
 }
 
 const HANJA_TO_KOREAN: Record<string, string> = {
@@ -272,40 +296,73 @@ app.post("/api/webhook/gumroad", async (req: any, res: any) => {
     console.warn(`[Gumroad Webhook] MISSED identifiers. Body:`, JSON.stringify(req.body));
   }
   
-  const supabaseAdmin = getSupabaseAdmin();
+  let supabaseAdmin: any;
+  try {
+    supabaseAdmin = getSupabaseAdmin();
+  } catch (adminErr) {
+    console.error("[Gumroad Webhook] Supabase Admin unavailable:", adminErr);
+    return res.status(503).send("Payment storage unavailable");
+  }
 
   let resolvedUserId = user_id;
-  // Fallback: Try to find user_id by email if the explicit ID was lost
+  // Fallback: Try to find user_id by email via Supabase Auth Admin if explicit user_id was lost
   if (!resolvedUserId && email) {
     try {
-      console.log(`[Gumroad Webhook] attempting email fallback: ${email}`);
-      const { data } = await supabaseAdmin.from("profiles").select("id").eq("email", email).limit(1).single();
-      if (data?.id) {
-        resolvedUserId = data.id;
-        console.log(`[Gumroad Webhook] email fallback success -> ${resolvedUserId}`);
+      console.log(`[Gumroad Webhook] attempting auth email lookup: ${email}`);
+      const targetEmail = String(email).trim().toLowerCase();
+      let page = 1;
+      while (!resolvedUserId && page <= 5) {
+        const { data: listData, error: listErr } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 200 });
+        if (listErr || !listData?.users?.length) break;
+        const matched = listData.users.find((u: any) => String(u.email || "").trim().toLowerCase() === targetEmail);
+        if (matched?.id) {
+          resolvedUserId = matched.id;
+          console.log(`[Gumroad Webhook] email lookup success -> ${resolvedUserId}`);
+          break;
+        }
+        if (listData.users.length < 200) break;
+        page += 1;
       }
-    } catch (e) {}
+    } catch (e) {
+      console.warn("[Gumroad Webhook] email lookup failed:", e);
+    }
   }
   
-  if (!resolvedUserId || !report_hash) {
+  if (!resolvedUserId) {
     console.warn(`[Gumroad Webhook] Incomplete data. user_id=${resolvedUserId}, hash=${report_hash}`);
     return res.status(200).send("Extraction failed");
   }
 
   try {
-    // We rely entirely on the 'payments' table since 'profiles' does not exist in the schema.
-    console.log(`[Gumroad Webhook] Upserting payment record: user=${resolvedUserId}, hash=${report_hash}`);
-    
-    const { error: payErr } = await supabaseAdmin.from("payments").upsert({ 
+    const effectiveHash = report_hash || "*";
+    console.log(`[Gumroad Webhook] Upserting payment record: user=${resolvedUserId}, hash=${effectiveHash}`);
+    const payload = {
       user_id: resolvedUserId,
-      report_hash: report_hash,
+      report_hash: effectiveHash,
       is_premium: true,
       checkout_id: sale_id || "gumroad_direct",
       updated_at: new Date().toISOString()
-    }, { onConflict: 'user_id' });
-    
+    };
+
+    const { error: payErr } = await supabaseAdmin.from("payments").upsert(payload, { onConflict: 'user_id' });
+
     if (payErr) {
-      console.error("[Gumroad Webhook] Payment upsert error:", JSON.stringify(payErr));
+      console.warn("[Gumroad Webhook] Upsert failed, falling back to update/insert:", payErr.message || JSON.stringify(payErr));
+      const { data: existingRows } = await supabaseAdmin
+        .from("payments")
+        .select("id")
+        .eq("user_id", resolvedUserId)
+        .limit(1);
+      if (Array.isArray(existingRows) && existingRows.length > 0) {
+        const { error: updateErr } = await supabaseAdmin
+          .from("payments")
+          .update(payload)
+          .eq("id", existingRows[0].id);
+        if (updateErr) console.error("[Gumroad Webhook] Fallback update error:", JSON.stringify(updateErr));
+      } else {
+        const { error: insertErr } = await supabaseAdmin.from("payments").insert(payload);
+        if (insertErr) console.error("[Gumroad Webhook] Fallback insert error:", JSON.stringify(insertErr));
+      }
     } else {
       console.log(`[Gumroad Webhook] Successfully processed payment for user ${resolvedUserId}`);
     }
@@ -319,27 +376,26 @@ app.post("/api/webhook/gumroad", async (req: any, res: any) => {
 
 
 app.get("/api/check-payment", async (req, res) => {
-  const { userId, reportHash } = req.query;
-  if (!userId) return res.status(400).json({ error: "userId required" });
-  
-  try {
-    const supabaseAdmin = getSupabaseAdmin();
-    let query = supabaseAdmin
-      .from("payments")
-      .select("is_premium")
-      .eq("user_id", userId);
-      
-    if (reportHash) {
-      query = query.eq("report_hash", reportHash as string);
-    }
+  res.set("Cache-Control", "no-store");
+  const adminEmails = (process.env.ADMIN_EMAILS || "patiencendiligence@gmail.com,test@example.com")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
 
-    const { data, error } = await query.limit(1).maybeSingle();
-    if (error) throw error;
-    res.json({ isPremium: !!data?.is_premium });
-  } catch (err) {
-    console.error("[Check Payment API] Error:", err);
-    res.status(500).json({ error: "Check failed" });
+  const access = await verifyPaidAccess(req.headers.authorization, {
+    enabled: true,
+    getAdmin: getSupabaseAdmin,
+    getUserClient: getSupabaseForUser,
+    adminEmails,
+  });
+
+  if (access.ok === true) {
+    return res.json({ isPremium: true });
   }
+  if (access.status === 402) {
+    return res.json({ isPremium: false });
+  }
+  return res.status(access.status).json({ error: access.error });
 });
 
 const SYSTEM_INSTRUCTION = process.env.SYSTEM_INSTRUCTION || process.env.VITE_SYSTEM_INSTRUCTION || "";
@@ -397,6 +453,7 @@ async function deepGate(req: any, res: any): Promise<{ pillars: any; lang: strin
   const access = await verifyPaidAccess(req.headers.authorization, {
     enabled: process.env.DEEP_PAYMENT_CHECK !== "off",
     getAdmin: getSupabaseAdmin,
+    getUserClient: getSupabaseForUser,
     adminEmails,
   });
   if (access.ok === false) {
@@ -612,8 +669,9 @@ function createAbuseResponse(zodiac: number = 0) {
 
 const MODELS_TO_TRY = [
   "gemini-3.1-flash-lite",
-  "gemini-3.5-flash",
+  "gemini-4-hydrogen",
   "gemini-2.5-flash",
+  "gemini-3.1-flash-lite-preview",
   "gemini-3.1-pro-preview"
 ];
 
@@ -787,21 +845,28 @@ app.post("/api/generate-report", async (req, res) => {
     `;
 
     let parsed: any = null;
+    let lastErrorMessage = "";
 
     if (apiKey) {
-      const ai = new GoogleGenAI({ apiKey: apiKey });
+      const ai = new GoogleGenAI({
+        apiKey: apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+      });
 
       for (const modelName of MODELS_TO_TRY) {
         try {
           console.log(`[Gemini Server] Trying ${modelName}...`);
+          const config: Record<string, any> = {
+            systemInstruction: systemInstructionToUse,
+            responseMimeType: "application/json",
+          };
+          if (!modelName.startsWith("gemini-4-")) {
+            config.temperature = 0.1;
+          }
           const response = await ai.models.generateContent({
             model: modelName,
             contents: prompt,
-            config: {
-              systemInstruction: systemInstructionToUse,
-              responseMimeType: "application/json",
-              temperature: 0.1,
-            }
+            config
           });
 
           let text = response.text || "";
@@ -813,10 +878,12 @@ app.post("/api/generate-report", async (req, res) => {
             }
           }
         } catch (e: any) {
-           console.error(`[Gemini Server] ${modelName} failed:`, e.message || e);
+           lastErrorMessage = e.message || String(e);
+           console.error(`[Gemini Server] ${modelName} failed:`, lastErrorMessage);
         }
       }
     } else {
+      lastErrorMessage = "GEMINI_API_KEY is missing from environment";
       console.warn("[Gemini Server] Gemini API key is missing. Skipping directly to OpenAI fallback.");
     }
 
@@ -828,7 +895,9 @@ app.post("/api/generate-report", async (req, res) => {
         const text = await tryOpenAI(prompt, systemInstructionToUse);
         parsed = cleanAndParseJSON(text);
       } catch (err: any) {
-        console.error("[Gemini Server] OpenAI fallback failed:", err.message || err);
+        const openAiErr = err.message || String(err);
+        lastErrorMessage = lastErrorMessage ? `${lastErrorMessage} | OpenAI: ${openAiErr}` : openAiErr;
+        console.error("[Gemini Server] OpenAI fallback failed:", openAiErr);
       }
     }
 
@@ -846,7 +915,9 @@ app.post("/api/generate-report", async (req, res) => {
       return res.json(parsed);
     }
 
-    res.status(500).json({ error: "All AI model generation attempts failed (Gemini and OpenAI)" });
+    res.status(500).json({
+      error: `All AI model generation attempts failed (Gemini and OpenAI)${lastErrorMessage ? `: ${lastErrorMessage}` : ""}`
+    });
   } catch (globalErr: any) {
     console.error("[Gemini Server] Global route handler caught error:", globalErr);
     res.status(500).json({ error: globalErr.message || "An unexpected error occurred during report generation." });
@@ -902,21 +973,28 @@ app.post("/api/generate-daily", async (req, res) => {
     `;
 
     let parsed: any = null;
+    let lastErrorMessage = "";
 
     if (apiKey) {
-      const ai = new GoogleGenAI({ apiKey: apiKey });
+      const ai = new GoogleGenAI({
+        apiKey: apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+      });
 
       for (const modelName of MODELS_TO_TRY) {
         try {
           console.log(`[Gemini Daily Server] Trying ${modelName}...`);
+          const config: Record<string, any> = {
+            systemInstruction: systemInstructionToUse,
+            responseMimeType: "application/json",
+          };
+          if (!modelName.startsWith("gemini-4-")) {
+            config.temperature = 0.1;
+          }
           const response = await ai.models.generateContent({
             model: modelName,
             contents: prompt,
-            config: {
-              systemInstruction: systemInstructionToUse,
-              responseMimeType: "application/json",
-              temperature: 0.1,
-            }
+            config
           });
 
           let text = response.text || "";
@@ -928,10 +1006,12 @@ app.post("/api/generate-daily", async (req, res) => {
             }
           }
         } catch (e: any) {
-          console.error(`[Gemini Daily Server] ${modelName} failed:`, e.message || e);
+          lastErrorMessage = e.message || String(e);
+          console.error(`[Gemini Daily Server] ${modelName} failed:`, lastErrorMessage);
         }
       }
     } else {
+      lastErrorMessage = "GEMINI_API_KEY is missing from environment";
       console.warn("[Gemini Daily Server] Gemini API key is missing. Skipping directly to OpenAI fallback.");
     }
 
@@ -942,7 +1022,9 @@ app.post("/api/generate-daily", async (req, res) => {
         const text = await tryOpenAI(prompt, systemInstructionToUse);
         parsed = cleanAndParseJSON(text);
       } catch (err: any) {
-        console.error("[Gemini Daily Server] OpenAI fallback failed:", err.message || err);
+        const openAiErr = err.message || String(err);
+        lastErrorMessage = lastErrorMessage ? `${lastErrorMessage} | OpenAI: ${openAiErr}` : openAiErr;
+        console.error("[Gemini Daily Server] OpenAI fallback failed:", openAiErr);
       }
     }
 
@@ -961,7 +1043,9 @@ app.post("/api/generate-daily", async (req, res) => {
       return res.json(parsed);
     }
 
-    res.status(500).json({ error: "All AI model daily generation attempts failed (Gemini and OpenAI)" });
+    res.status(500).json({
+      error: `All AI model daily generation attempts failed (Gemini and OpenAI)${lastErrorMessage ? `: ${lastErrorMessage}` : ""}`
+    });
   } catch (globalErr: any) {
     console.error("[Gemini Daily Server] Global route handler caught error:", globalErr);
     res.status(500).json({ error: globalErr.message || "An unexpected error occurred during daily generation." });
@@ -1086,21 +1170,28 @@ ${finalPrompt}
     }
 
     let parsed: any = null;
+    let lastErrorMessage = "";
 
     if (apiKey) {
-      const ai = new GoogleGenAI({ apiKey: apiKey });
+      const ai = new GoogleGenAI({
+        apiKey: apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+      });
 
       for (const modelName of MODELS_TO_TRY) {
         try {
           console.log(`[Gemini Dream Server] Trying ${modelName}...`);
+          const config: Record<string, any> = {
+            systemInstruction: DREAM_SYSTEM_INSTRUCTION,
+            responseMimeType: "application/json",
+          };
+          if (!modelName.startsWith("gemini-4-")) {
+            config.temperature = 0.2;
+          }
           const response = await ai.models.generateContent({
             model: modelName,
             contents: prompt,
-            config: {
-              systemInstruction: DREAM_SYSTEM_INSTRUCTION,
-              responseMimeType: "application/json",
-              temperature: 0.2,
-            }
+            config
           });
 
           let text = response.text || "";
@@ -1112,10 +1203,12 @@ ${finalPrompt}
             }
           }
         } catch (e: any) {
-          console.error(`[Gemini Dream Server] ${modelName} failed:`, e.message || e);
+          lastErrorMessage = e.message || String(e);
+          console.error(`[Gemini Dream Server] ${modelName} failed:`, lastErrorMessage);
         }
       }
     } else {
+      lastErrorMessage = "GEMINI_API_KEY is missing from environment";
       console.warn("[Gemini Dream Server] Gemini API key is missing. Skipping directly to OpenAI fallback.");
     }
 
@@ -1126,7 +1219,9 @@ ${finalPrompt}
         const text = await tryOpenAI(prompt, DREAM_SYSTEM_INSTRUCTION);
         parsed = cleanAndParseJSON(text);
       } catch (err: any) {
-        console.error("[Gemini Dream Server] OpenAI fallback failed:", err.message);
+        const openAiErr = err.message || String(err);
+        lastErrorMessage = lastErrorMessage ? `${lastErrorMessage} | OpenAI: ${openAiErr}` : openAiErr;
+        console.error("[Gemini Dream Server] OpenAI fallback failed:", openAiErr);
       }
     }
 
@@ -1134,7 +1229,9 @@ ${finalPrompt}
       return res.json(parsed);
     }
 
-    res.status(500).json({ error: "All AI model dream generation attempts failed (Gemini and OpenAI)" });
+    res.status(500).json({
+      error: `All AI model dream generation attempts failed (Gemini and OpenAI)${lastErrorMessage ? `: ${lastErrorMessage}` : ""}`
+    });
   } catch (globalErr: any) {
     console.error("[Gemini Dream Server] Global route handler caught error:", globalErr);
     res.status(500).json({ error: globalErr.message || "An unexpected error occurred during dream generation." });

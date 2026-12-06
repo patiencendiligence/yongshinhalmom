@@ -7,6 +7,7 @@ interface PremiumLockBoxProps {
   t: any;
   lang: Language;
   isCheckingPayment: boolean;
+  paymentFeedback?: string | null;
   isPremiumUser: boolean;
   handlePayment: () => void;
   onUpgrade?: () => void;
@@ -18,6 +19,7 @@ export default function PremiumLockBox({
   t,
   lang,
   isCheckingPayment,
+  paymentFeedback,
   isPremiumUser,
   handlePayment,
   onUpgrade,
@@ -156,17 +158,29 @@ export default function PremiumLockBox({
                 : t.unlockButton}
             </button>
             
-            {isCheckingPayment && (
+            {paymentFeedback && (
+              <p
+                role="status"
+                className="text-xs font-sans font-semibold text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 px-4 py-2.5 max-w-md text-center leading-relaxed"
+              >
+                {paymentFeedback}
+              </p>
+            )}
+
+            {(isCheckingPayment || paymentFeedback) && (
               <div className="flex flex-col items-center gap-4 mt-4">
                 <button 
+                  type="button"
                   onClick={handleManualCheck}
-                  className="text-[10px] text-ink-black/45 dark:text-white/40 uppercase tracking-widest hover:text-ink-black dark:hover:text-white transition-colors underline underline-offset-4"
+                  disabled={isCheckingPayment}
+                  className="text-[10px] text-ink-black/60 dark:text-white/60 uppercase tracking-widest hover:text-ink-black dark:hover:text-white transition-colors underline underline-offset-4 cursor-pointer disabled:opacity-50"
                 >
                   {lang === "ko" ? "결제 완료 후 클릭 (수동 확인)" : "Click after payment (Manual check)"}
                 </button>
                 <button 
+                  type="button"
                   onClick={handlePayment}
-                  className="text-[10px] text-ink-black/30 dark:text-white/20 uppercase tracking-[0.2em] hover:text-ink-black dark:hover:text-white transition-colors"
+                  className="text-[10px] text-ink-black/35 dark:text-white/25 uppercase tracking-[0.2em] hover:text-ink-black dark:hover:text-white transition-colors cursor-pointer"
                 >
                   {lang === "ko" ? "결제창이 열리지 않았나요? 결제 다시 시도" : "Popup didn't open? Try again"}
                 </button>

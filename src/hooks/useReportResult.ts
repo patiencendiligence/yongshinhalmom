@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useAuth } from "../lib/AuthContext";
 import { getReportHash } from "../lib/hashUtils";
-import { storageService } from "../services/storageService";
+import { storageService, STORAGE_KEYS } from "../services/storageService";
 import { getTodaysFortune, ReportResult, ReportSection } from "../services/geminiService";
 import { getManseRyeok } from "../lib/manseRyeok";
 import { Language } from "../lib/translations";
@@ -125,11 +125,12 @@ export function useReportResult({
   triggerPayment: propTriggerPayment,
   viewMode,
 }: UseReportResultProps) {
-  const { user, login, checkPaymentStatus } = useAuth();
+  const { user, login, checkPaymentStatus, checkPaymentStatusDetailed } = useAuth();
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const reportHash = useMemo(() => getReportHash(userData), [userData]);
   const [isCurrentlyPaid, setIsCurrentlyPaid] = useState(() => storageService.isLocalPaid(reportHash));
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
+  const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
   const [isRefreshingDaily, setIsRefreshingDaily] = useState(false);
 
   const [dailySection, setDailySection] = useState<ReportSection | null>(() => {
@@ -295,63 +296,131 @@ export function useReportResult({
     }
   }, [report.sections, report.todaysFortune, userData, lang, viewMode, dailySection, isRefreshingDaily]);
 
+  // Keep local paid state synced when reportHash changes
+  useEffect(() => {
+    setIsCurrentlyPaid(storageService.isLocalPaid(reportHash));
+    setIsCheckingPayment(false);
+    setPaymentFeedback(null);
+  }, [reportHash]);
+
   // Sync checking status with payment state
   useEffect(() => {
     if (isCurrentlyPaid) {
       setIsCheckingPayment(false);
+      setPaymentFeedback(null);
     }
   }, [isCurrentlyPaid]);
 
-  // Status Polling Effect for database sync
+  // Single non-blocking check on mount/user load + instant focus/storage sync when returning from payment tab
   useEffect(() => {
     if (viewMode === "today") return;
-    if (!user || (isCurrentlyPaid && report.level === 'detailed')) return;
+    if (isCurrentlyPaid && report.level === "detailed") return;
 
-    if (reportHash && storageService.isLocalPaid(reportHash)) {
-      setIsCurrentlyPaid(true);
-      setIsCheckingPayment(false);
-      return;
-    }
+    let isMounted = true;
+
+    const verifyOnce = async () => {
+      if (!isMounted) return;
+      if (reportHash && storageService.isLocalPaid(reportHash)) {
+        setIsCurrentlyPaid(true);
+        setIsCheckingPayment(false);
+        setPaymentFeedback(null);
+        if (report.level === "simple" && onUpgrade) {
+          onUpgrade();
+        }
+        return;
+      }
+      if (!user) return;
+      try {
+        const paid = await checkPaymentStatus(reportHash);
+        if (paid && isMounted) {
+          setIsCurrentlyPaid(true);
+          setIsCheckingPayment(false);
+          setPaymentFeedback(null);
+          storageService.setPaidHash(reportHash);
+          if (report.level === "simple" && onUpgrade) {
+            onUpgrade();
+          }
+        }
+      } catch (error) {
+        console.error("[useReportResult] Payment check failed:", error);
+      }
+    };
+
+    verifyOnce();
+
+    const onWindowFocus = () => {
+      verifyOnce();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        verifyOnce();
+      }
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.PAID_HASHES && reportHash && storageService.isLocalPaid(reportHash)) {
+        verifyOnce();
+      }
+    };
+
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("storage", onStorage);
+
+    return () => {
+      isMounted = false;
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [user, reportHash, isCurrentlyPaid, report.level, checkPaymentStatus, onUpgrade, viewMode]);
+
+  // Active polling ONLY while waiting on a triggered payment check
+  useEffect(() => {
+    if (viewMode === "today") return;
+    if (!isCheckingPayment || !user || isCurrentlyPaid) return;
 
     let isMounted = true;
     let timerId: ReturnType<typeof setTimeout>;
     let pollCount = 0;
-    const maxPolls = 15; // Limit polling to ~45 seconds maximum
+    const maxPolls = 20; // ~60 seconds after clicking Pay
 
-    const checkStatus = async () => {
+    const pollStatus = async () => {
       if (!isMounted) return;
       try {
         const paid = await checkPaymentStatus(reportHash);
         if (paid && isMounted) {
           setIsCurrentlyPaid(true);
           setIsCheckingPayment(false);
+          setPaymentFeedback(null);
           storageService.setPaidHash(reportHash);
-          if (report.level === 'simple' && onUpgrade) {
+          if (report.level === "simple" && onUpgrade) {
             onUpgrade();
           }
           return;
         }
-      } catch (error: any) {
-        const isLockError = error?.message?.includes('lock') || error?.details?.includes('lock');
-        if (!isLockError) {
-          console.error("[useReportResult] Payment check failed:", error);
-        }
+      } catch (error) {
+        console.error("[useReportResult] Payment poll failed:", error);
       }
 
       pollCount++;
-      if (isMounted && !isCurrentlyPaid && pollCount < maxPolls) {
-        timerId = setTimeout(checkStatus, 3000);
-      } else if (pollCount >= maxPolls) {
+      if (isMounted && pollCount < maxPolls) {
+        timerId = setTimeout(pollStatus, 3000);
+      } else if (isMounted) {
         setIsCheckingPayment(false);
+        setPaymentFeedback(
+          lang === "ko"
+            ? "아직 결제가 확인되지 않았습니다. 결제를 마쳤다면 아래 '결제 확인 다시 시도'를 눌러주세요."
+            : "Payment is not confirmed yet. If you completed checkout, click 'Check Payment Again' below."
+        );
       }
     };
 
-    checkStatus();
+    timerId = setTimeout(pollStatus, 3000);
     return () => {
       isMounted = false;
-      if (timerId) clearTimeout(timerId);
+      clearTimeout(timerId);
     };
-  }, [user, reportHash, isCurrentlyPaid, report.level, checkPaymentStatus, onUpgrade, viewMode]);
+  }, [isCheckingPayment, user, isCurrentlyPaid, reportHash, report.level, checkPaymentStatus, onUpgrade, viewMode, lang]);
 
   const isAdmin = user?.email === 'patiencendiligence@gmail.com' || user?.email === 'test@example.com';
   const isPremiumUser = isCurrentlyPaid || isAdmin;
@@ -445,28 +514,62 @@ export function useReportResult({
       return;
     }
     
+    setPaymentFeedback(null);
     setIsCheckingPayment(true);
     propTriggerPayment(reportHash);
   };
 
   const handleManualCheck = async () => {
+    if (!user) {
+      setPaymentFeedback(
+        lang === "ko"
+          ? "결제 확인을 위해 먼저 로그인해 주세요."
+          : "Please sign in first to verify your payment."
+      );
+      if (onLogin) {
+        await onLogin();
+      } else {
+        await login();
+      }
+      return;
+    }
+
+    setPaymentFeedback(null);
     setIsCheckingPayment(true);
     try {
-      const paid = await checkPaymentStatus(reportHash);
-      if (paid) {
+      const res = await checkPaymentStatusDetailed(reportHash);
+      if (res.isPaid) {
         setIsCurrentlyPaid(true);
         setIsCheckingPayment(false);
+        setPaymentFeedback(null);
         storageService.setPaidHash(reportHash);
         if (report.level === 'simple' && onUpgrade) {
           onUpgrade();
         }
       } else {
-        console.log("Payment status still not verified...");
+        console.log("Payment status still not verified...", res.error);
         setIsCheckingPayment(false);
+        const isConfigOrNetworkErr =
+          res.error &&
+          !["payment required", "SESSION_MISSING"].includes(res.error);
+        setPaymentFeedback(
+          isConfigOrNetworkErr
+            ? (lang === "ko"
+                ? "결제 서버 확인 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
+                : "Temporary error while verifying payment status. Please try again shortly.")
+            : (lang === "ko"
+                ? "아직 결제 완료 내역이 반영되지 않았습니다. 결제 직후라면 몇 초 후 다시 눌러 주세요."
+                : "Payment has not been reflected yet. If you just paid, wait a few seconds and try again.")
+        );
       }
     } catch (e) {
       console.error("[useReportResult] Manual verification error:", e);
       setIsCheckingPayment(false);
+      setPaymentFeedback(
+        lang === "ko"
+          ? "결제 확인 요청에 실패했습니다. 네트워크 상태를 확인 후 다시 시도해 주세요."
+          : "Payment verification request failed. Please check your connection and try again."
+      );
     }
   };
 
@@ -477,6 +580,7 @@ export function useReportResult({
     isCurrentlyPaid,
     setIsCurrentlyPaid,
     isCheckingPayment,
+    paymentFeedback,
     isRefreshingDaily,
     isPremiumUser,
     displayDetailed,

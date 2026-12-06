@@ -43,13 +43,15 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
         {ko ? "장" : " pages"}
         {!stopped && next ? ` · ${ko ? "다음 장" : "Next"}: ${next}` : ""}
       </div>
-      {stopped && !paymentIssue && onRetry && (
+      {stopped && onRetry && (
         <button
           type="button"
           onClick={onRetry}
-          className="mt-5 px-6 py-3 bg-ink-black text-white dark:bg-white dark:text-ink-black font-sans font-bold text-sm"
+          className="mt-5 px-6 py-3 bg-ink-black text-white dark:bg-white dark:text-ink-black font-sans font-bold text-sm cursor-pointer"
         >
-          {ko ? "다시 풀어보기" : "Try again"}
+          {paymentIssue
+            ? (ko ? "결제·로그인 다시 확인하기" : "Verify & try again")
+            : (ko ? "다시 풀어보기" : "Try again")}
         </button>
       )}
     </div>

@@ -1,19 +1,18 @@
 import React from "react";
 import { motion } from "motion/react";
 import { CheckCircle, XCircle } from "lucide-react";
-import { Language, translations } from "../lib/translations";
+import { Language } from "../lib/translations";
 
 interface SuccessViewProps {
   lang: Language;
 }
 
 export default function SuccessView({ lang }: SuccessViewProps) {
-  const t = translations[lang];
+  const [closeNotice, setCloseNotice] = React.useState(false);
 
   const handleClose = () => {
     window.close();
-    // Fallback if window.close() fails (common if not opened by script)
-    alert(lang === 'ko' ? "결제가 완료되었습니다. 이 창을 닫고 원래 창에서 리포트를 확인해 주세요." : "Payment confirmed! You can now close this tab and return to the main window.");
+    setCloseNotice(true);
   };
 
   return (
@@ -42,6 +41,14 @@ export default function SuccessView({ lang }: SuccessViewProps) {
               : "(Return to the original report window, it will update automatically)"}
           </span>
         </p>
+
+        {closeNotice && (
+          <p className="mb-4 text-xs text-emerald-300/90 leading-relaxed">
+            {lang === 'ko'
+              ? "브라우저 보안 정책으로 탭이 자동으로 닫히지 않았습니다. 이 탭을 직접 닫고 원래 창으로 돌아가 주세요."
+              : "Browser security prevented automatic tab closing. Please close this tab and return to the original window."}
+          </p>
+        )}
 
         <button
           onClick={handleClose}

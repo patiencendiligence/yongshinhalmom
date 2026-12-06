@@ -29,8 +29,10 @@ export function useReportFlow(
 
   // Restore state after redirect or reload
   useEffect(() => {
-    // Only restore if we are at home path and have zero data
-    if (window.location.hash.length <= 2 && !userData && !report) {
+    const hash = window.location.hash || "";
+    const isAuthHash = hash.includes("access_token") || hash.includes("refresh_token");
+    // Only restore if we are at home path (or OAuth callback hash) and have zero data
+    if ((hash.length <= 2 || isAuthHash) && !userData && !report) {
       const parsed = storageService.getPendingState();
       if (parsed) {
         try {
@@ -58,27 +60,56 @@ export function useReportFlow(
     }
   }, [user, userData, report]);
 
-  // Handle success redirect context
+  // Handle success redirect context (survives async auth loading)
   useEffect(() => {
-    const isSuccessRedirect = window.location.hash.includes('success') || window.location.search.includes('success');
+    if (typeof window === "undefined") return;
+    const rawLocation = window.location.hash + window.location.search;
+    const isSuccessRedirect =
+      window.location.pathname.startsWith("/success") ||
+      window.location.hash.includes("success") ||
+      window.location.search.includes("success");
+
     if (isSuccessRedirect) {
-      const hashMatch = (window.location.hash + window.location.search).match(/report_hash=([^&]+)/);
+      const hashMatch = rawLocation.match(/report_hash=([^&#]+)/);
       const urlHash = hashMatch ? decodeURIComponent(hashMatch[1]) : null;
+      const saleMatch = rawLocation.match(/(?:sale_id|order_id)=([^&#]+)/);
+      const rawSaleId = saleMatch ? decodeURIComponent(saleMatch[1]) : "";
+      const checkoutId = rawSaleId && !rawSaleId.includes("[[") ? rawSaleId : undefined;
       const savedHash = urlHash || storageService.getPendingPayHash() || (userData ? getReportHash(userData) : null);
-      
+
       console.log("[Flow] Success redirect detected. Target hash:", savedHash, "User:", user?.id);
 
       if (savedHash) {
         storageService.setPaidHash(savedHash);
-        if (user) {
-          markAsPaid(savedHash);
+        try {
+          localStorage.setItem(
+            "yongshin_pending_confirmed_pay",
+            JSON.stringify({ hash: savedHash, checkoutId })
+          );
+        } catch { /* ignore */ }
+      }
+
+      if (window.location.hash.includes("success")) {
+        const cleanUrl = window.location.href.split("#")[0];
+        window.history.replaceState({}, document.title, cleanUrl);
+      }
+    }
+
+    if (user) {
+      try {
+        const confirmedRaw = localStorage.getItem("yongshin_pending_confirmed_pay");
+        if (confirmedRaw) {
+          const confirmed = JSON.parse(confirmedRaw);
+          if (confirmed?.hash) {
+            storageService.setPaidHash(confirmed.hash);
+            markAsPaid(confirmed.hash, confirmed.checkoutId);
+          }
+          localStorage.removeItem("yongshin_pending_confirmed_pay");
           storageService.clearPendingPayHash();
         }
+      } catch {
+        localStorage.removeItem("yongshin_pending_confirmed_pay");
       }
-      
-      // Clean up success flag from URL
-      const cleanUrl = window.location.href.split('#')[0];
-      window.history.replaceState({}, document.title, cleanUrl);
     }
   }, [user, userData, markAsPaid]);
 

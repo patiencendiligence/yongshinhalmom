@@ -1,4 +1,4 @@
-import { supabase } from "../lib/supabase";
+import { getFreshAccessToken } from "../lib/supabase";
 import { Language } from "../lib/translations";
 import { DeepApiError, DeepOutline, DeepStore, SectionResult } from "../lib/deepRunner";
 import { ReportResult, getReport, getUserPillars } from "./geminiService";
@@ -32,13 +32,8 @@ export function clearDeepStore(key: string): void {
 }
 
 async function authHeaders(): Promise<Record<string, string>> {
-  try {
-    const { data } = await supabase.auth.getSession();
-    const token = data?.session?.access_token;
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  } catch {
-    return {};
-  }
+  const token = await getFreshAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function post(path: string, body: unknown, timeoutMs: number): Promise<any> {

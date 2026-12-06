@@ -9,6 +9,9 @@ import fs from "fs";
 import axios from "axios";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
+import { renderPromptTokens, PromptVars } from "./src/lib/promptTokens.js";
+import { calcOhaeng } from "./src/lib/ohaeng.js";
+import { fixForeignGanji } from "./src/lib/ganjiRetry.js";
 import { createClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
 import { getManseRyeok, getTodayPillar } from "./src/lib/manseRyeok.js";
@@ -503,6 +506,69 @@ async function tryOpenAI(prompt: string, systemInstruction: string): Promise<str
   return completion.choices[0]?.message?.content || "";
 }
 
+// Values available to `${...}` tokens inside the prompt env vars (allow-list only; nothing is evaluated).
+function buildPromptVars(pillars: any, lang: string, extra: Record<string, string> = {}): PromptVars {
+  const oh = calcOhaeng(pillars || {});
+  const unknown = "미상";
+  const base: PromptVars = {
+    yearPillar: String(pillars?.yearPillar ?? ""),
+    monthPillar: String(pillars?.monthPillar ?? ""),
+    dayPillar: String(pillars?.dayPillar ?? ""),
+    timePillar: String(pillars?.timePillar ?? ""),
+    wood: oh ? String(oh.percent.wood) : unknown,
+    fire: oh ? String(oh.percent.fire) : unknown,
+    earth: oh ? String(oh.percent.earth) : unknown,
+    metal: oh ? String(oh.percent.metal) : unknown,
+    water: oh ? String(oh.percent.water) : unknown,
+    dayMaster: oh ? oh.dayMaster : unknown,
+    strongestElement: oh ? oh.strongest : unknown,
+    weakestElement: oh ? oh.weakest : unknown,
+    ...extra,
+  };
+  // The five-element guide (VITE_OHANG) can itself contain tokens, so render it once first.
+  const ohangRendered = renderPromptTokens(
+    ohangContent,
+    { ...base, VITE_SYSTEM_INSTRUCTION: SYSTEM_INSTRUCTION.trim() },
+    lang
+  );
+  return {
+    ...base,
+    "env.VITE_OHANG": ohangRendered,
+    "env.OHANG": ohangRendered,
+    VITE_SYSTEM_INSTRUCTION: SYSTEM_INSTRUCTION.trim(),
+    "env.VITE_SYSTEM_INSTRUCTION": SYSTEM_INSTRUCTION.trim(),
+  };
+}
+
+// One extra Gemini call used only by the ganji guard retry (the normal path is untouched).
+async function regenerateWithGemini(prompt: string, systemInstruction: string, note: string): Promise<any | null> {
+  const apiKey = getApiKey();
+  if (!apiKey) return null;
+  const ai = new GoogleGenAI({ apiKey });
+  for (const modelName of MODELS_TO_TRY) {
+    try {
+      const response = await ai.models.generateContent({
+        model: modelName,
+        contents: `${prompt}\n\n${note}`,
+        config: { systemInstruction, responseMimeType: "application/json", temperature: 0.1 },
+      });
+      const text = response.text || "";
+      const again = text ? cleanAndParseJSON(text) : null;
+      if (again) return again;
+    } catch (e: any) {
+      console.error(`[Ganji Guard] retry with ${modelName} failed:`, e.message || e);
+    }
+  }
+  return null;
+}
+
+const GANJI_RETRY_OPTIONS = () => ({
+  enabled: process.env.GANJI_RETRY !== "0",
+  maxFirstMs: Number(process.env.GANJI_RETRY_MAX_FIRST_MS) || 20000,
+  timeoutMs: Number(process.env.GANJI_RETRY_TIMEOUT_MS) || 25000,
+  log: (m: string) => console.warn(m),
+});
+
 // Gemini report API with OpenAI fallback
 app.post("/api/generate-report", async (req, res) => {
   try {
@@ -531,7 +597,12 @@ app.post("/api/generate-report", async (req, res) => {
     
     const currentYear = targetYear || kstNow.getFullYear();
 
-    const systemInstructionToUse = `${SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`;
+    const promptVars = buildPromptVars(pillars, lang || "ko");
+    const systemInstructionToUse = renderPromptTokens(
+      `${SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`,
+      promptVars,
+      lang || "ko"
+    );
 
     let detailTemplateContent = PROMPT_PAID_DETAIL_TEMPLATE;
     let detailPrintContent = PROMPT_PAID_DETAIL_PRINT;
@@ -544,7 +615,8 @@ app.post("/api/generate-report", async (req, res) => {
     ${level === "detailed" ? detailPrintContent : ""}
     `;
 
-    let finalPrompt = promptTemplate.replace(/{{currentYear}}/g, String(currentYear))
+    let finalPrompt = renderPromptTokens(promptTemplate, promptVars, lang || "ko")
+      .replace(/{{currentYear}}/g, String(currentYear))
       .replace(/{{today}}/g, kstToday)
       .replace(/{{yearPillar}}/g, pillars.yearPillar || "")
       .replace(/{{monthPillar}}/g, pillars.monthPillar || "")
@@ -570,8 +642,9 @@ app.post("/api/generate-report", async (req, res) => {
       `;
     }
 
+    // The system instruction is passed separately (Gemini config / OpenAI system role), so it is not repeated here.
+    const generationStartedAt = Date.now();
     const prompt = `
-    ${systemInstructionToUse}
     ${finalPrompt}
     `;
 
@@ -622,6 +695,14 @@ app.post("/api/generate-report", async (req, res) => {
     }
 
     if (parsed) {
+      parsed = await fixForeignGanji({
+        parsed,
+        allowed: [pillars.yearPillar, pillars.monthPillar, pillars.dayPillar, pillars.timePillar],
+        firstAttemptMs: Date.now() - generationStartedAt,
+        regenerate: (note) => regenerateWithGemini(prompt, systemInstructionToUse, note),
+        tag: "Ganji Guard Report",
+        ...GANJI_RETRY_OPTIONS(),
+      });
       // Ensure zodiac is ALWAYS the correct one from calculation
       parsed.zodiac = correctZodiacIndex;
       return res.json(parsed);
@@ -657,11 +738,17 @@ app.post("/api/generate-daily", async (req, res) => {
     const kstTodayDate = new Date(new Date().getTime() + kstOffset);
     const formattedToday = `${kstTodayDate.getFullYear()}-${String(kstTodayDate.getMonth() + 1).padStart(2, '0')}-${String(kstTodayDate.getDate()).padStart(2, '0')}`;
 
-    const systemInstructionToUse = `${SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`;
+    const promptVars = buildPromptVars(pillars, lang || "ko", { todayPillar: todayPillar || "" });
+    const systemInstructionToUse = renderPromptTokens(
+      `${SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`,
+      promptVars,
+      lang || "ko"
+    );
 
     const baseDailyTemplate = `${DAILY_PROMPT_TEMPLATE}\n${DAILY_PROMPT_PRINT}`;
 
-    const finalPrompt = baseDailyTemplate.replace(/{{formattedToday}}/g, formattedToday)
+    const finalPrompt = renderPromptTokens(baseDailyTemplate, promptVars, lang || "ko")
+      .replace(/{{formattedToday}}/g, formattedToday)
       .replace(/{{todayPillar}}/g, todayPillar || "")
       .replace(/{{yearPillar}}/g, pillars.yearPillar || "")
       .replace(/{{monthPillar}}/g, pillars.monthPillar || "")
@@ -670,8 +757,9 @@ app.post("/api/generate-daily", async (req, res) => {
       .replace(/{{zodiac}}/g, String(correctZodiacIndex))
       .replace(/{{language}}/g, lang || "ko");
 
+    // The system instruction is passed separately (Gemini config / OpenAI system role), so it is not repeated here.
+    const generationStartedAt = Date.now();
     const prompt = `
-    ${systemInstructionToUse}
     ${finalPrompt}
     `;
 
@@ -721,6 +809,14 @@ app.post("/api/generate-daily", async (req, res) => {
     }
 
     if (parsed) {
+      parsed = await fixForeignGanji({
+        parsed,
+        allowed: [pillars.yearPillar, pillars.monthPillar, pillars.dayPillar, pillars.timePillar, todayPillar],
+        firstAttemptMs: Date.now() - generationStartedAt,
+        regenerate: (note) => regenerateWithGemini(prompt, systemInstructionToUse, note),
+        tag: "Ganji Guard Daily",
+        ...GANJI_RETRY_OPTIONS(),
+      });
       if (parsed.zodiac !== undefined) {
         parsed.zodiac = correctZodiacIndex;
       }
@@ -829,7 +925,6 @@ ${dreamReportTemplate}
 반드시 다른 군더더기 텍스트나 설명은 다 제외하고 오직 위의 JSON 객체만 반환해 주게나.`;
 
       prompt = `
-${DREAM_SYSTEM_INSTRUCTION}
 ${finalPrompt}
 `;
     } else {
@@ -848,7 +943,6 @@ ${dreamText}
 }`;
 
       prompt = `
-${DREAM_SYSTEM_INSTRUCTION}
 ${finalPrompt}
 `;
     }

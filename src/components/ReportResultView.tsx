@@ -9,6 +9,7 @@ import { parseDailyFortune, getStrongestElement, getStrongestElementFromReport }
 import ReportHeader from "./ReportHeader";
 import ReportItemCard from "./ReportItemCard";
 import PremiumLockBox from "./PremiumLockBox";
+import DeepProgressCard from "./DeepProgressCard";
 import PaymentModal from "./PaymentModal";
 import { QnaAnswerView } from "./QnaAnswerView";
 import { TodayFortuneView } from "./TodayFortuneView";
@@ -26,6 +27,7 @@ interface ReportResultViewProps {
   userData: any;
   lang: Language;
   isUpgradingDetail?: boolean;
+  onRetryDeep?: () => void;
 }
 
 export default function ReportResultView({
@@ -39,6 +41,7 @@ export default function ReportResultView({
   userData,
   lang,
   isUpgradingDetail,
+  onRetryDeep,
 }: ReportResultViewProps) {
   const t = translations[lang] as any;
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -222,6 +225,10 @@ export default function ReportResultView({
                 report={activeReport}
               />
             ))}
+
+          {displayDetailed && activeReport?.deepProgress && (
+            <DeepProgressCard progress={activeReport.deepProgress} lang={lang} onRetry={onRetryDeep} />
+          )}
 
           {!displayDetailed && (
             <PremiumLockBox

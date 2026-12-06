@@ -1,0 +1,117 @@
+/**
+ * Client-side orchestrator for the split "deep reading": memo first, then the sections with limited
+ * concurrency. Sections are revealed in reading order (a section appears once all earlier ones are
+ * done); whatever finished is always shown at the end, even if some sections failed.
+ * Everything with side effects is injected, so the logic is testable without a browser.
+ */
+export interface DeepOutline { enabled: boolean; count: number; titles: string[] }
+export interface SectionResult { title: string; content: string }
+export interface DeepStore { memo?: string; sections: Record<number, SectionResult> }
+export interface DeepProgress { total: number; done: number; failed: number[]; running: boolean; titles: string[]; error?: string }
+export interface DeepUpdate { analysis: Record<string, string>; keys: string[]; progress: DeepProgress; complete: boolean }
+
+export class DeepApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export interface DeepRunnerDeps {
+  fetchOutline: () => Promise<DeepOutline>;
+  fetchMemo: () => Promise<string>;
+  fetchSection: (index: number, memo: string) => Promise<SectionResult>;
+  load: () => DeepStore;
+  save: (store: DeepStore) => void;
+  onUpdate: (update: DeepUpdate) => void;
+  isCancelled: () => boolean;
+  concurrency?: number;
+  retries?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const FATAL = new Set([401, 402, 403, 404]);
+
+export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate | null> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const concurrency = deps.concurrency ?? 3;
+  const retries = deps.retries ?? 2;
+
+  const outline = await deps.fetchOutline();
+  if (!outline.enabled || outline.count < 1) return null;
+  const total = outline.count;
+  const store = deps.load();
+  store.sections = store.sections || {};
+  const failed = new Set<number>();
+  let fatalError: string | undefined;
+
+  const build = (running: boolean, final: boolean): DeepUpdate => {
+    const analysis: Record<string, string> = {};
+    const keys: string[] = [];
+    for (let i = 0; i < total; i++) {
+      const s = store.sections[i];
+      if (!s) { if (final) continue; break; } // while running, stop at the first gap
+      analysis[s.title] = s.content;
+      keys.push(s.title);
+    }
+    const done = Object.keys(store.sections).length;
+    return {
+      analysis, keys,
+      complete: done >= total,
+      progress: { total, done, failed: [...failed].sort((a, b) => a - b), running, titles: outline.titles, error: fatalError },
+    };
+  };
+  const publish = (running: boolean, final = false) => { if (!deps.isCancelled()) deps.onUpdate(build(running, final)); };
+
+  publish(true);
+  if (deps.isCancelled()) return null;
+
+  const withRetry = async <T,>(task: () => Promise<T>): Promise<T> => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (deps.isCancelled()) throw new Error("cancelled");
+      try { return await task(); } catch (e: any) {
+        lastError = e;
+        if (e instanceof DeepApiError && FATAL.has(e.status)) throw e;
+        if (attempt < retries) await sleep(1500 * (attempt + 1));
+      }
+    }
+    throw lastError;
+  };
+
+  try {
+    if (!store.memo) {
+      store.memo = await withRetry(() => deps.fetchMemo());
+      deps.save(store);
+    }
+    const memo = store.memo!;
+    const queue: number[] = [];
+    for (let i = 0; i < total; i++) if (!store.sections[i]) queue.push(i);
+
+    const worker = async () => {
+      while (queue.length && !deps.isCancelled() && !fatalError) {
+        const index = queue.shift()!;
+        try {
+          const result = await withRetry(() => deps.fetchSection(index, memo));
+          store.sections[index] = result;
+          deps.save(store);
+          publish(true);
+        } catch (e: any) {
+          if (deps.isCancelled()) return;
+          if (e instanceof DeepApiError && FATAL.has(e.status)) { fatalError = e.message || String(e.status); failed.add(index); return; }
+          failed.add(index);
+          publish(true);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
+  } catch (e: any) {
+    if (!deps.isCancelled()) {
+      fatalError = e instanceof DeepApiError ? e.message || String(e.status) : "memo failed";
+      for (let i = 0; i < total; i++) if (!store.sections[i]) failed.add(i);
+    }
+  }
+  if (deps.isCancelled()) return null;
+  // anything not done at this point failed (e.g. skipped after a fatal error)
+  for (let i = 0; i < total; i++) if (!store.sections[i]) failed.add(i);
+  const last = build(false, true);
+  deps.onUpdate(last);
+  return last;
+}

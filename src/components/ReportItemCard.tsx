@@ -143,7 +143,8 @@ function parseDailyFortune(content: string) {
   };
 }
 
-const getSlotClass = (idx: number, title?: string, isLast?: boolean) => {
+const getSlotClass = (idx: number, title?: string, isLast?: boolean, deep?: boolean) => {
+  if (deep) return "col-span-12 p-8 md:p-12 border-t border-ink-black/10 dark:border-white/10";
   if (isLast) {
     const baseSpan = "col-span-12 p-8 md:p-12";
     if (title) {
@@ -321,7 +322,7 @@ export default function ReportItemCard({ idx, section, isRefreshingDaily, lang =
         isRed 
           ? "bg-mythic-red/90 text-white" 
           : "bg-white/60 dark:bg-black text-ink-black dark:text-white"
-      } ${getSlotClass(idx, section.title, isLast)}`}
+      } ${getSlotClass(idx, section.title, isLast, section.deep)}`}
     >
       <div className="mb-12">
         <div className="flex items-center gap-4 mb-8">

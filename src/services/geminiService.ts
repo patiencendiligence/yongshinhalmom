@@ -1,5 +1,6 @@
 import { Language } from "../lib/translations";
 import { getManseRyeok } from "../lib/manseRyeok";
+import type { DeepProgress } from "../lib/deepRunner";
 
 const HANJA_TO_KOREAN: Record<string, string> = {
   '甲': '갑', '乙': '을', '丙': '병', '丁': '정', '戊': '무',
@@ -14,9 +15,21 @@ function translateHanjaToKorean(pillar: string): string {
   return pillar.split("").map(char => HANJA_TO_KOREAN[char] || char).join("");
 }
 
+/** The four pillars in Hangul (the only personal data the server ever receives), or null if they cannot be computed. */
+export function getUserPillars(userData: { birthDate: string; birthTime?: string; isLunar?: boolean }) {
+  const manse = getManseRyeok(userData.birthDate, userData.birthTime || "12:00", userData.isLunar || false);
+  return manse ? {
+    yearPillar: translateHanjaToKorean(manse.pillars.year),
+    monthPillar: translateHanjaToKorean(manse.pillars.month),
+    dayPillar: translateHanjaToKorean(manse.pillars.day),
+    timePillar: translateHanjaToKorean(manse.pillars.time)
+  } : null;
+}
+
 export interface ReportSection {
   title: string;
   content: string;
+  deep?: boolean;
 }
 
 export interface ReportResult {
@@ -36,6 +49,10 @@ export interface ReportResult {
   abuseMessage?: string;
   todaysFortune?: ReportSection;
   pendingPayment?: boolean;
+  deepPending?: boolean;
+  deepKey?: string;
+  deepKeys?: string[];
+  deepProgress?: DeepProgress;
 }
 
 

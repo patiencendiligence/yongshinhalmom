@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppState } from "../components/MainApp";
 import { ReportResult, getReport } from "../services/geminiService";
+import { useDeepReading } from "./useDeepReading";
+import { prepareDeepReport } from "../services/deepReadingService";
 import { getReportHash } from "../lib/hashUtils";
 import { storageService } from "../services/storageService";
 import { Language, translations } from "../lib/translations";
@@ -23,6 +25,7 @@ export function useReportFlow(
   const navigate = useNavigate();
 
   const clearFlowError = useCallback(() => setFlowError(null), []);
+  const deep = useDeepReading({ report, setReport, userData, lang });
 
   // Restore state after redirect or reload
   useEffect(() => {
@@ -179,11 +182,27 @@ export function useReportFlow(
         result = cached;
       } else {
         console.log("[Flow] No cache. Fetching from server...");
-        result = await getReport(activeData, lang, actualLevel);
+        // Paid reading: show the standard report now and write the deep sections afterwards (see useDeepReading).
+        let deepBase: ReportResult | null = null;
+        if (actualLevel === 'detailed' && !(activeData.customQuestion && activeData.customQuestion.trim())) {
+          try {
+            deepBase = await prepareDeepReport(
+              activeData,
+              lang,
+              state === "RESULT" ? report : null,
+              storageService.findCachedReport(activeData, year, 'simple')
+            );
+          } catch (e) {
+            console.warn("[Flow] Deep reading unavailable, using the standard flow:", e);
+          }
+        }
+        result = deepBase || await getReport(activeData, lang, actualLevel);
         
         // Safety wrap for caching
         try {
-          if (!activeData.customQuestion || !activeData.customQuestion.trim()) {
+          if (deepBase) {
+            // cached once every deep section has been written (see useDeepReading)
+          } else if (!activeData.customQuestion || !activeData.customQuestion.trim()) {
             storageService.setReportCache({
               inputHash: JSON.stringify({
                 birthDate: activeData.birthDate,
@@ -342,6 +361,7 @@ export function useReportFlow(
     flowError,
     clearFlowError,
     loginAndPersist,
+    retryDeep: deep.retry,
     handleChoice,
     handleReset,
     handleStart,

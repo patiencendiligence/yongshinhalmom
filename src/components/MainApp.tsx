@@ -59,7 +59,8 @@ export default function MainApp() {
     handleSelectProfile,
     handleBack,
     handlePurchase,
-    triggerPayment
+    triggerPayment,
+    retryDeep
   } = useReportFlow(lang, user, profile, login, markAsPaid, checkPaymentStatus);
 
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
@@ -255,6 +256,7 @@ export default function MainApp() {
                         setViewMode={setViewMode}
                         onReset={handleResetWithViewMode} 
                         onUpgrade={() => handleChoice('detailed')}
+                        onRetryDeep={retryDeep}
                         onOpenPolicy={() => navigate("/policies")} 
                         onLogin={loginAndPersist}
                         triggerPayment={triggerPayment}

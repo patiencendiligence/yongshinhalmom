@@ -12,6 +12,9 @@ import { GoogleGenAI } from "@google/genai";
 import { renderPromptTokens, PromptVars } from "./src/lib/promptTokens.js";
 import { calcOhaeng } from "./src/lib/ohaeng.js";
 import { fixForeignGanji } from "./src/lib/ganjiRetry.js";
+import { buildDeepContext, seunPillars, isValidPillar } from "./src/lib/ganjiData.js";
+import { parseDeepSections, sanitizeMemo, kstYear, kstDate } from "./src/lib/deepReading.js";
+import { verifyPaidAccess } from "./src/lib/paidAccess.js";
 import { createClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
 import { getManseRyeok, getTodayPillar } from "./src/lib/manseRyeok.js";
@@ -349,6 +352,141 @@ const PROMPT_PAID_DETAIL_TEMPLATE = process.env.PROMPT_PAID_DETAIL_TEMPLATE || p
 const PROMPT_PAID_DETAIL_PRINT = process.env.PROMPT_PAID_DETAIL_PRINT || process.env.VITE_PROMPT_PAID_DETAIL_PRINT || "";
 
 const SECURITY_GUARDRAIL_INSTRUCTION = process.env.SECURITY_GUARDRAIL_INSTRUCTION || "";
+
+// ---- Paid "deep reading" (split generation): outline, a shared memo, then one section per request ----
+// All prompt texts live in env vars (never in the repo). Without them the endpoints report enabled:false
+// and the app keeps using the existing report flow.
+const PAID_SYSTEM_INSTRUCTION = process.env.PAID_SYSTEM_INSTRUCTION || process.env.VITE_PAID_SYSTEM_INSTRUCTION || "";
+const PROMPT_PAID_V2_TEMPLATE = process.env.PROMPT_PAID_V2_TEMPLATE || process.env.VITE_PROMPT_PAID_V2_TEMPLATE || "";
+const PROMPT_PAID_V2_MEMO = process.env.PROMPT_PAID_V2_MEMO || process.env.VITE_PROMPT_PAID_V2_MEMO || "";
+const PROMPT_PAID_V2_SECTION = process.env.PROMPT_PAID_V2_SECTION || process.env.VITE_PROMPT_PAID_V2_SECTION || "";
+const PAID_DEEP_SECTIONS = parseDeepSections(process.env.PAID_DEEP_SECTIONS || process.env.VITE_PAID_DEEP_SECTIONS);
+const deepReadingReady = () =>
+  !!(PAID_SYSTEM_INSTRUCTION && PROMPT_PAID_V2_TEMPLATE && PROMPT_PAID_V2_MEMO && PROMPT_PAID_V2_SECTION && PAID_DEEP_SECTIONS.length);
+
+function deepVars(pillars: any, lang: string) {
+  const nowYear = kstYear();
+  const vars = buildPromptVars(pillars, lang, { ...buildDeepContext(pillars || {}, nowYear), today: kstDate() });
+  const titles = PAID_DEEP_SECTIONS.map((section) => renderPromptTokens(section.title, vars, lang));
+  return { nowYear, vars, titles };
+}
+
+async function generateDeepJson(prompt: string, system: string): Promise<any | null> {
+  const parsed = await regenerateWithGemini(prompt, system, "");
+  if (parsed) return parsed;
+  try {
+    const text = await tryOpenAI(prompt, system);
+    return text ? cleanAndParseJSON(text) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Validates the request (config, malicious input, paid access, pillars). Sends the error response itself.
+async function deepGate(req: any, res: any): Promise<{ pillars: any; lang: string } | null> {
+  res.set("Cache-Control", "no-store");
+  if (!deepReadingReady()) {
+    res.status(404).json({ error: "deep reading is not configured" });
+    return null;
+  }
+  if (isMaliciousInput(req.body)) {
+    res.status(400).json({ error: "invalid input" });
+    return null;
+  }
+  const adminEmails = (process.env.ADMIN_EMAILS || "patiencendiligence@gmail.com,test@example.com").split(",").map((e) => e.trim()).filter(Boolean);
+  const access = await verifyPaidAccess(req.headers.authorization, {
+    enabled: process.env.DEEP_PAYMENT_CHECK !== "off",
+    getAdmin: getSupabaseAdmin,
+    adminEmails,
+  });
+  if (access.ok === false) {
+    res.status(access.status).json({ error: access.error });
+    return null;
+  }
+  const pillars = req.body?.pillars;
+  const valid =
+    pillars &&
+    isValidPillar(pillars.yearPillar) &&
+    isValidPillar(pillars.monthPillar) &&
+    isValidPillar(pillars.dayPillar) &&
+    (!pillars.timePillar || isValidPillar(pillars.timePillar));
+  if (!valid) {
+    res.status(400).json({ error: "pillars required" });
+    return null;
+  }
+  return { pillars, lang: req.body?.lang === "en" ? "en" : "ko" };
+}
+
+app.get("/api/deep/outline", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  if (!deepReadingReady()) return res.json({ enabled: false });
+  const lang = req.query.lang === "en" ? "en" : "ko";
+  res.json({ enabled: true, count: PAID_DEEP_SECTIONS.length, titles: deepVars({}, lang).titles });
+});
+
+app.post("/api/deep/memo", async (req, res) => {
+  try {
+    const gate = await deepGate(req, res);
+    if (!gate) return;
+    const { vars } = deepVars(gate.pillars, gate.lang);
+    const system = renderPromptTokens(`${PAID_SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`, vars, gate.lang);
+    const prompt = `${renderPromptTokens(PROMPT_PAID_V2_TEMPLATE, vars, gate.lang)}\n\n${renderPromptTokens(PROMPT_PAID_V2_MEMO, vars, gate.lang)}`;
+    const parsed = await generateDeepJson(prompt, system);
+    const memo = sanitizeMemo(parsed?.memo ?? parsed?.content);
+    if (!memo) return res.status(502).json({ error: "memo generation failed" });
+    res.json({ memo });
+  } catch (err) {
+    console.error("[Deep Memo] Error:", err);
+    res.status(500).json({ error: "memo failed" });
+  }
+});
+
+app.post("/api/deep/section", async (req, res) => {
+  try {
+    const gate = await deepGate(req, res);
+    if (!gate) return;
+    const index = req.body?.index;
+    if (!Number.isInteger(index) || index < 0 || index >= PAID_DEEP_SECTIONS.length) {
+      return res.status(400).json({ error: "invalid section index" });
+    }
+    const memo = sanitizeMemo(req.body?.memo);
+    if (!memo) return res.status(400).json({ error: "memo required" });
+
+    const { nowYear, vars, titles } = deepVars(gate.pillars, gate.lang);
+    const definition = PAID_DEEP_SECTIONS[index];
+    const title = titles[index];
+    const sectionVars = {
+      ...vars,
+      sectionTitle: title,
+      sectionInstruction: renderPromptTokens(definition.instruction, vars, gate.lang),
+      sectionNumber: String(index + 1),
+      sectionTotal: String(PAID_DEEP_SECTIONS.length),
+      sectionList: titles.map((t, i) => `${i + 1}. ${t}`).join("\n"),
+      memo,
+    };
+    const system = renderPromptTokens(`${PAID_SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`, vars, gate.lang);
+    const prompt = `${renderPromptTokens(PROMPT_PAID_V2_TEMPLATE, vars, gate.lang)}\n\n${renderPromptTokens(PROMPT_PAID_V2_SECTION, sectionVars, gate.lang)}`;
+
+    const startedAt = Date.now();
+    let parsed = await generateDeepJson(prompt, system);
+    let content = typeof parsed?.content === "string" ? parsed.content.trim() : "";
+    if (content.length < 200) return res.status(502).json({ error: "section generation failed" });
+
+    const fixed: any = await fixForeignGanji({
+      parsed: { title, content },
+      allowed: [gate.pillars.yearPillar, gate.pillars.monthPillar, gate.pillars.dayPillar, gate.pillars.timePillar, ...seunPillars(nowYear, 10)],
+      firstAttemptMs: Date.now() - startedAt,
+      regenerate: (note) => regenerateWithGemini(prompt, system, note),
+      tag: "Ganji Guard Deep",
+      ...GANJI_RETRY_OPTIONS(),
+    });
+    if (typeof fixed?.content === "string" && fixed.content.trim().length >= 200) content = fixed.content.trim();
+    res.json({ index, title, content });
+  } catch (err) {
+    console.error("[Deep Section] Error:", err);
+    res.status(500).json({ error: "section failed" });
+  }
+});
 
 function isMaliciousInput(input: any): boolean {
   if (!input) return false;

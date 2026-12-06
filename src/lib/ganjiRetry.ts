@@ -1,4 +1,4 @@
-import { findForeignGanji } from "./ganjiGuard";
+import { findForeignGanji } from "./ganjiGuard.js";
 
 export interface FixForeignGanjiOptions<T> {
   parsed: T;

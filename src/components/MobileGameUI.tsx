@@ -9,6 +9,7 @@ import { ReportResult } from "../services/geminiService";
 import { getManseRyeok } from "../lib/manseRyeok";
 import { getStrongestElementFromReport } from "../utils/sajuUtils";
 import { AppState } from "./MainApp";
+import { useIdleMutter } from "../hooks/useIdleMutter";
 
 type FaceKey = "idle" | "smile" | "worry" | "wow" | "angry" | "spark";
 type GameSubView = "HOME" | "CHOOSE" | "FORM" | "DREAM";
@@ -187,6 +188,7 @@ export default function MobileGameUI({
   const dreamErrorRef = useRef<boolean>(false);
   const tapsRef = useRef<number[]>([]);
   const bdInputRef = useRef<HTMLInputElement | null>(null);
+  const idleBumpRef = useRef<() => void>(() => {});
 
   const speak = (text: string) => {
     setSpeechText(text);
@@ -298,6 +300,7 @@ export default function MobileGameUI({
   };
 
   const handleShellUserActivity = () => {
+    idleBumpRef.current();
     if (isBubbleVisible && !typeTimerRef.current) {
       scheduleHideBubble();
     }
@@ -448,6 +451,17 @@ export default function MobileGameUI({
 
   const isBusy = appState === "LOADING" || dreamLoading;
   const activeFace: FaceKey = tempFace || (isBusy ? "spark" : baseFace);
+
+  // Idle NPC mutters (lines come from the server): only on the quiet home screen, once the bubble has hidden.
+  const { bump: bumpIdleMutter } = useIdleMutter({
+    enabled: appState === "LANDING" && subView === "HOME" && !isBusy && !isBubbleVisible,
+    lang,
+    onMutter: (mutter, text) => {
+      speak(text);
+      if (mutter.face) triggerTempFace(mutter.face, 1600);
+    },
+  });
+  idleBumpRef.current = bumpIdleMutter;
 
   const handleNpcTap = () => {
     const now = Date.now();

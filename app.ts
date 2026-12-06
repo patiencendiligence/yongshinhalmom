@@ -13,6 +13,7 @@ import { createClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
 import { getManseRyeok, getTodayPillar } from "./src/lib/manseRyeok.js";
 import { EXAMPLE_REPORTS } from "./src/data/exampleReports.js";
+import { parseMutterLines, mutterFromQuery } from "./src/lib/mutterPicker.js";
 
 dotenv.config();
 
@@ -731,6 +732,16 @@ app.post("/api/generate-daily", async (req, res) => {
     console.error("[Gemini Daily Server] Global route handler caught error:", globalErr);
     res.status(500).json({ error: globalErr.message || "An unexpected error occurred during daily generation." });
   }
+});
+
+// Idle NPC mutters. The phrases live only in the MUTTER_LINES env var (JSON), never in the repo.
+// Responds 204 when nothing is configured, so the client silently stops asking.
+const MUTTER_LINES = parseMutterLines(process.env.MUTTER_LINES || process.env.VITE_MUTTER_LINES);
+app.get("/api/mutter", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const picked = mutterFromQuery(MUTTER_LINES, req.query as Record<string, unknown>);
+  if (!picked) return res.status(204).end();
+  res.json(picked);
 });
 
 app.get("/api/health", (req, res) => {

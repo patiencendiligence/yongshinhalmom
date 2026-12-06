@@ -775,19 +775,15 @@ app.post("/api/report-issue", async (req, res) => {
   }
 });
 
-const DREAM_SYSTEM_INSTRUCTION = `자네는 평생 사람들의 기운과 운명을 살펴온 80대 용신할멈이라네. 
-신비롭고 영험한 신점과 전통 해몽 지식을 바탕으로 자네에게 찾아온 손님의 꿈 이야기를 명쾌하고 따뜻하게 풀어주게나.
-할멈 특유의 연륜과 정감이 담긴 구수한 한국어 사투리와 어조(예: "~라네", "~하겠네", "~게나", "~구먼", "자네", "할멈" 등)를 섞어 친근하게 존댓말로 답변해 주게.
-
-사용자가 입력하는 꿈은 상징적인 의미가 가득하네. 꿈속 인물, 사물, 행동, 감정과 그 기운이 신비로운 흐름과 어떻게 엮이는지 명확하게 해석해주게.
-
-답변은 반드시 다음 구조를 가진 하나의 JSON 객체로 정밀하게 작성해서 오직 JSON만 반환해주게. 다른 주석이나 텍스트를 JSON 밖에 붙이지 말게나:
-{
-  "summary": "구수하고 정감 있는 할멈 어조의 한 줄 해몽 요약 (예: '맑은 개울물에 예쁜 조개를 한 가득 주웠으니 큰 재물이 제 발로 찾아올 길몽이라네!')",
-  "dreamAnalysis": "꿈속 상징물과 행동, 공간 등이 품고 있는 길흉화복과 신비로운 기운을 구수하게 분석해준 내용",
-  "realityConnection": "이 꿈의 기운이 사용자가 처한 현실의 고민(직업, 연애, 재물, 건강 등)에 주는 위로와 나아갈 현실적인 조언",
-  "luckyAdvice": "오늘 하루 꿈의 부정적인 액운은 막아내고 긍정적인 기운을 최고조로 끌어올리기 위한 구체적이고 실천 가능한 할멈의 비책 조언"
-}`;
+// Dream persona + output format live in the DREAM_SYSTEM_INSTRUCTION env var (kept out of the repo).
+// If it is missing we fall back to a plain instruction that only enforces the JSON shape, so the feature keeps working.
+const DREAM_SYSTEM_INSTRUCTION_FALLBACK =
+  "사용자가 입력한 꿈을 해몽해서, 다음 키를 가진 하나의 JSON 객체만 반환하게나: summary, dreamAnalysis, realityConnection, luckyAdvice (모두 문자열). JSON 밖에 다른 텍스트는 붙이지 말게나.";
+const DREAM_SYSTEM_INSTRUCTION =
+  process.env.DREAM_SYSTEM_INSTRUCTION || process.env.VITE_DREAM_SYSTEM_INSTRUCTION || DREAM_SYSTEM_INSTRUCTION_FALLBACK;
+if (!process.env.DREAM_SYSTEM_INSTRUCTION && !process.env.VITE_DREAM_SYSTEM_INSTRUCTION) {
+  console.warn("[Dream] DREAM_SYSTEM_INSTRUCTION is not set; using the minimal fallback instruction.");
+}
 
 // Dream interpretation API with OpenAI fallback
 app.post("/api/generate-dream", async (req, res) => {

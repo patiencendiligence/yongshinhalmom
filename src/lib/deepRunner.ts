@@ -128,6 +128,10 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
           publish(true);
         } catch (e: any) {
           if (deps.isCancelled()) return;
+          if (e instanceof DeepApiError && e.status === 400 && /memo/i.test(e.message)) {
+            delete store.memo;
+            deps.save(store);
+          }
           if (e instanceof DeepApiError && FATAL.has(e.status)) {
             fatalError = e.message || String(e.status);
             failed.add(index);
@@ -135,7 +139,8 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
           }
           failed.add(index);
           consecutiveFailures += 1;
-          if (consecutiveFailures >= 2) {
+          const doneCount = Object.keys(store.sections).length;
+          if (doneCount === 0 || consecutiveFailures >= 2) {
             fatalError = e?.message ? String(e.message) : "section generation failed";
             return;
           }

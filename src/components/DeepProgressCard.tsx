@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import type { DeepProgress } from "../lib/deepRunner";
 
 interface Props {
@@ -16,6 +16,14 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
   const paymentIssue = !!progress.error && /payment|login|session/i.test(progress.error);
   const timeoutIssue = !!progress.error && /timeout|504|timed out/i.test(progress.error);
   const next = progress.titles[Math.min(progress.done, progress.titles.length - 1)];
+
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    setElapsedSec(0);
+    if (!progress.running) return;
+    const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [progress.running, progress.done, progress.stage]);
 
   const title = stopped
     ? paymentIssue
@@ -53,7 +61,13 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
         {progress.done} / {progress.total}
         {ko ? "장" : " pages"}
         {subStatus ? ` · ${subStatus}` : ""}
+        {!stopped && elapsedSec > 0 ? ` (${elapsedSec}${ko ? "초" : "s"})` : ""}
       </div>
+      {stopped && progress.error && !paymentIssue && (
+        <div className="mt-2 text-xs font-sans text-ink-black/45 dark:text-white/45 break-words">
+          {progress.error}
+        </div>
+      )}
       {stopped && onRetry && (
         <button
           type="button"

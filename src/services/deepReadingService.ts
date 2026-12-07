@@ -71,13 +71,13 @@ export async function fetchDeepOutline(lang: Language): Promise<DeepOutline> {
 }
 
 export async function fetchDeepMemo(pillars: Pillars, lang: Language): Promise<string> {
-  const json = await post("/api/deep/memo", { pillars, lang }, 65000);
+  const json = await post("/api/deep/memo", { pillars, lang }, 45000);
   if (typeof json?.memo !== "string" || json.memo.trim().length < 20) throw new DeepApiError(502, "memo failed");
   return json.memo;
 }
 
 export async function fetchDeepSection(pillars: Pillars, lang: Language, index: number, memo: string): Promise<SectionResult> {
-  const json = await post("/api/deep/section", { pillars, lang, index, memo }, 75000);
+  const json = await post("/api/deep/section", { pillars, lang, index, memo }, 48000);
   if (typeof json?.title !== "string" || typeof json?.content !== "string") throw new DeepApiError(502, "section failed");
   return { title: json.title, content: json.content };
 }

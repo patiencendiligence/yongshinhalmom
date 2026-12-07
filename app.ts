@@ -461,6 +461,51 @@ function flattenDeepValue(value: unknown): string {
   return "";
 }
 
+function extractJsonStringField(rawText: string, keys: string[]): string {
+  const src = String(rawText || "");
+  for (const key of keys) {
+    const keyRe = new RegExp(`"${key}"\\s*:\\s*"`, "i");
+    const match = keyRe.exec(src);
+    if (!match) continue;
+    let i = match.index + match[0].length;
+    let out = "";
+    let escaped = false;
+    while (i < src.length) {
+      const ch = src[i];
+      if (escaped) {
+        if (ch === "n") out += "\n";
+        else if (ch === "r") out += "\r";
+        else if (ch === "t") out += "\t";
+        else out += ch;
+        escaped = false;
+        i++;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        const rest = src.slice(i + 1).trimStart();
+        // Only treat this quote as the JSON field end if followed by JSON delimiter or EOF
+        if (!rest || rest[0] === "," || rest[0] === "}" || rest[0] === "]") {
+          break;
+        }
+        // Otherwise it was an unescaped quote inside prose
+        out += '"';
+        i++;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    const cleaned = out.trim();
+    if (cleaned.length >= 20) return cleaned;
+  }
+  return "";
+}
+
 function extractDeepSectionContent(parsed: any, rawText: string): string {
   if (parsed && typeof parsed === "object") {
     const keys = ["content", "text", "body", "section", "analysis", "paragraphs", "report", "answer"];
@@ -483,6 +528,10 @@ function extractDeepSectionContent(parsed: any, rawText: string): string {
       .join("\n\n");
     if (combined.length >= 80) return combined;
   }
+  const recoveredField = extractJsonStringField(rawText, ["content", "text", "body", "section", "analysis", "report", "answer"]);
+  if (recoveredField.length >= 80) {
+    return recoveredField;
+  }
   const cleanedRaw = String(rawText || "")
     .replace(/^```(?:json|markdown|md)?\s*/i, "")
     .replace(/\s*```$/, "")
@@ -496,10 +545,13 @@ function extractDeepSectionContent(parsed: any, rawText: string): string {
 async function generateDeepResult(
   prompt: string,
   system: string,
-  budgetMs = 48000
+  budgetMs = 38000,
+  minRecoveredChars = 80
 ): Promise<{ parsed: any | null; rawText: string; lastError: string }> {
   const startedAt = Date.now();
   const apiKey = getApiKey();
+  const hasOpenAI = !!cleanServerEnv(process.env.OPENAI_API_KEY);
+  const geminiBudgetMs = hasOpenAI ? Math.max(20000, budgetMs - 12000) : budgetMs;
   let lastText = "";
   let lastError = "";
 
@@ -511,9 +563,10 @@ async function generateDeepResult(
 
     for (const modelName of MODELS_TO_TRY) {
       const elapsed = Date.now() - startedAt;
-      const remaining = budgetMs - elapsed;
-      if (remaining < 8000) break;
-      const callTimeoutMs = Math.min(26000, remaining);
+      const remaining = geminiBudgetMs - elapsed;
+      if (remaining < 7000) break;
+      if (modelName === "gemini-3.1-pro-preview" && remaining < 14000) continue;
+      const callTimeoutMs = Math.min(18000, remaining);
 
       try {
         const config: Record<string, any> = {
@@ -539,6 +592,11 @@ async function generateDeepResult(
             const parsed = cleanAndParseJSON(text);
             if (parsed) return { parsed, rawText: text, lastError: "" };
           } catch (parseErr: any) {
+            const recovered = extractJsonStringField(text, ["content", "memo", "text", "body", "section", "analysis", "summary", "notes"]);
+            if (recovered.length >= minRecoveredChars) {
+              console.warn(`[Deep Gen] ${modelName} recovered ${recovered.length} chars from partial JSON`);
+              return { parsed: { content: recovered, memo: recovered }, rawText: text, lastError: "" };
+            }
             lastError = parseErr?.message || String(parseErr);
             console.warn(`[Deep Gen] ${modelName} JSON parse fallback (${text.length} chars):`, lastError);
           }
@@ -552,21 +610,28 @@ async function generateDeepResult(
     lastError = "GEMINI_API_KEY missing";
   }
 
-  try {
-    const text = await withTimeout(tryOpenAI(prompt, system, 20000), 22000, "OpenAI gpt-4o-mini");
-    if (text) {
-      lastText = text;
-      try {
-        const parsed = cleanAndParseJSON(text);
-        if (parsed) return { parsed, rawText: text, lastError: "" };
-      } catch (parseErr: any) {
-        lastError = parseErr?.message || String(parseErr);
+  if (hasOpenAI) {
+    const openAiBudget = Math.max(12000, budgetMs - (Date.now() - startedAt));
+    try {
+      const text = await withTimeout(tryOpenAI(prompt, system, Math.min(16000, openAiBudget)), Math.min(17000, openAiBudget), "OpenAI gpt-4o-mini");
+      if (text) {
+        lastText = text;
+        try {
+          const parsed = cleanAndParseJSON(text);
+          if (parsed) return { parsed, rawText: text, lastError: "" };
+        } catch (parseErr: any) {
+          const recovered = extractJsonStringField(text, ["content", "memo", "text", "body", "section", "analysis", "summary", "notes"]);
+          if (recovered.length >= minRecoveredChars) {
+            return { parsed: { content: recovered, memo: recovered }, rawText: text, lastError: "" };
+          }
+          lastError = parseErr?.message || String(parseErr);
+        }
       }
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      lastError = lastError ? `${lastError} | OpenAI: ${msg}` : msg;
+      console.error("[Deep Gen] OpenAI fallback failed:", msg);
     }
-  } catch (err: any) {
-    const msg = err?.message || String(err);
-    lastError = lastError ? `${lastError} | OpenAI: ${msg}` : msg;
-    console.error("[Deep Gen] OpenAI fallback failed:", msg);
   }
 
   return { parsed: null, rawText: lastText, lastError };
@@ -622,14 +687,14 @@ app.post("/api/deep/memo", async (req, res) => {
     const { vars } = deepVars(gate.pillars, gate.lang);
     const system = renderPromptTokens(`${PAID_SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`, vars, gate.lang);
     const prompt = `${renderPromptTokens(PROMPT_PAID_V2_TEMPLATE, vars, gate.lang)}\n\n${renderPromptTokens(PROMPT_PAID_V2_MEMO, vars, gate.lang)}`;
-    const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 38000);
+    const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 34000, 20);
     const memoSource =
       parsed?.memo ??
       parsed?.content ??
       parsed?.summary ??
       parsed?.notes ??
       parsed?.text ??
-      (parsed && typeof parsed === "object" ? parsed : rawText);
+      (parsed && typeof parsed === "object" ? parsed : extractJsonStringField(rawText, ["memo", "content", "summary", "notes", "text"]) || rawText);
     const memo = sanitizeMemo(memoSource);
     if (!memo) {
       console.error("[Deep Memo] Failed to produce memo:", lastError || `rawLength=${rawText.length}`);
@@ -669,7 +734,7 @@ app.post("/api/deep/section", async (req, res) => {
     const prompt = `${renderPromptTokens(PROMPT_PAID_V2_TEMPLATE, vars, gate.lang)}\n\n${renderPromptTokens(PROMPT_PAID_V2_SECTION, sectionVars, gate.lang)}`;
 
     const startedAt = Date.now();
-    const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 45000);
+    const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 38000, 80);
     let content = extractDeepSectionContent(parsed, rawText).trim();
     if (content.length < 80) {
       console.error(`[Deep Section ${index}] Failed:`, lastError || `contentLength=${content.length}`);
@@ -680,11 +745,11 @@ app.post("/api/deep/section", async (req, res) => {
       parsed: { title, content },
       allowed: [gate.pillars.yearPillar, gate.pillars.monthPillar, gate.pillars.dayPillar, gate.pillars.timePillar, ...seunPillars(nowYear, 10)],
       firstAttemptMs: Date.now() - startedAt,
-      regenerate: (note) => regenerateWithGemini(prompt, system, note),
+      regenerate: (note) => regenerateWithGemini(prompt, system, note, 10000, 2),
       tag: "Ganji Guard Deep",
       ...GANJI_RETRY_OPTIONS(),
-      maxFirstMs: 16000,
-      timeoutMs: 15000,
+      maxFirstMs: 14000,
+      timeoutMs: 12000,
     });
     if (typeof fixed?.content === "string" && fixed.content.trim().length >= 80) content = fixed.content.trim();
     res.json({ index, title, content });
@@ -887,7 +952,13 @@ function buildPromptVars(pillars: any, lang: string, extra: Record<string, strin
 }
 
 // One extra Gemini call used only by the ganji guard retry (the normal path is untouched).
-async function regenerateWithGemini(prompt: string, systemInstruction: string, note: string): Promise<any | null> {
+async function regenerateWithGemini(
+  prompt: string,
+  systemInstruction: string,
+  note: string,
+  perModelTimeoutMs = 20000,
+  maxModels = MODELS_TO_TRY.length
+): Promise<any | null> {
   const apiKey = getApiKey();
   if (!apiKey) return null;
   const ai = new GoogleGenAI({
@@ -895,7 +966,7 @@ async function regenerateWithGemini(prompt: string, systemInstruction: string, n
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
   });
   const contents = note ? `${prompt}\n\n${note}` : prompt;
-  for (const modelName of MODELS_TO_TRY) {
+  for (const modelName of MODELS_TO_TRY.slice(0, maxModels)) {
     try {
       const config: Record<string, any> = {
         systemInstruction,
@@ -910,12 +981,19 @@ async function regenerateWithGemini(prompt: string, systemInstruction: string, n
           contents,
           config,
         }),
-        22000,
+        perModelTimeoutMs,
         `Ganji Guard ${modelName}`
       );
       const text = response.text || "";
-      const again = text ? cleanAndParseJSON(text) : null;
-      if (again) return again;
+      if (text) {
+        try {
+          const again = cleanAndParseJSON(text);
+          if (again) return again;
+        } catch {
+          const recovered = extractJsonStringField(text, ["content", "text", "body"]);
+          if (recovered.length >= 80) return { content: recovered };
+        }
+      }
     } catch (e: any) {
       console.error(`[Ganji Guard] retry with ${modelName} failed:`, e.message || e);
     }

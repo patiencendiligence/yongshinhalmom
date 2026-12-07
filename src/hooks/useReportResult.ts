@@ -132,6 +132,15 @@ export function useReportResult({
   const [isCheckingPayment, setIsCheckingPayment] = useState(false);
   const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
   const [isRefreshingDaily, setIsRefreshingDaily] = useState(false);
+  const onUpgradeRef = React.useRef(onUpgrade);
+  onUpgradeRef.current = onUpgrade;
+  const upgradeTriggeredHashRef = React.useRef<string | null>(null);
+  const triggerUpgradeOnce = React.useCallback(() => {
+    if (report.level !== "simple" || !onUpgradeRef.current) return;
+    if (upgradeTriggeredHashRef.current === reportHash) return;
+    upgradeTriggeredHashRef.current = reportHash;
+    onUpgradeRef.current();
+  }, [report.level, reportHash]);
 
   const [dailySection, setDailySection] = useState<ReportSection | null>(() => {
     try {
@@ -298,6 +307,7 @@ export function useReportResult({
 
   // Keep local paid state synced when reportHash changes
   useEffect(() => {
+    upgradeTriggeredHashRef.current = null;
     setIsCurrentlyPaid(storageService.isLocalPaid(reportHash));
     setIsCheckingPayment(false);
     setPaymentFeedback(null);
@@ -324,9 +334,7 @@ export function useReportResult({
         setIsCurrentlyPaid(true);
         setIsCheckingPayment(false);
         setPaymentFeedback(null);
-        if (report.level === "simple" && onUpgrade) {
-          onUpgrade();
-        }
+        triggerUpgradeOnce();
         return;
       }
       if (!user) return;
@@ -337,9 +345,7 @@ export function useReportResult({
           setIsCheckingPayment(false);
           setPaymentFeedback(null);
           storageService.setPaidHash(reportHash);
-          if (report.level === "simple" && onUpgrade) {
-            onUpgrade();
-          }
+          triggerUpgradeOnce();
         }
       } catch (error) {
         console.error("[useReportResult] Payment check failed:", error);
@@ -372,7 +378,7 @@ export function useReportResult({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("storage", onStorage);
     };
-  }, [user, reportHash, isCurrentlyPaid, report.level, checkPaymentStatus, onUpgrade, viewMode]);
+  }, [user, reportHash, isCurrentlyPaid, report.level, checkPaymentStatus, triggerUpgradeOnce, viewMode]);
 
   // Active polling ONLY while waiting on a triggered payment check
   useEffect(() => {
@@ -393,9 +399,7 @@ export function useReportResult({
           setIsCheckingPayment(false);
           setPaymentFeedback(null);
           storageService.setPaidHash(reportHash);
-          if (report.level === "simple" && onUpgrade) {
-            onUpgrade();
-          }
+          triggerUpgradeOnce();
           return;
         }
       } catch (error) {
@@ -420,7 +424,7 @@ export function useReportResult({
       isMounted = false;
       clearTimeout(timerId);
     };
-  }, [isCheckingPayment, user, isCurrentlyPaid, reportHash, report.level, checkPaymentStatus, onUpgrade, viewMode, lang]);
+  }, [isCheckingPayment, user, isCurrentlyPaid, reportHash, report.level, checkPaymentStatus, triggerUpgradeOnce, viewMode, lang]);
 
   const isAdmin = user?.email === 'patiencendiligence@gmail.com' || user?.email === 'test@example.com';
   const isPremiumUser = isCurrentlyPaid || isAdmin;
@@ -543,9 +547,7 @@ export function useReportResult({
         setIsCheckingPayment(false);
         setPaymentFeedback(null);
         storageService.setPaidHash(reportHash);
-        if (report.level === 'simple' && onUpgrade) {
-          onUpgrade();
-        }
+        triggerUpgradeOnce();
       } else {
         console.log("Payment status still not verified...", res.error);
         setIsCheckingPayment(false);

@@ -7,7 +7,15 @@
 export interface DeepOutline { enabled: boolean; count: number; titles: string[] }
 export interface SectionResult { title: string; content: string }
 export interface DeepStore { memo?: string; sections: Record<number, SectionResult> }
-export interface DeepProgress { total: number; done: number; failed: number[]; running: boolean; titles: string[]; error?: string }
+export interface DeepProgress {
+  total: number;
+  done: number;
+  failed: number[];
+  running: boolean;
+  titles: string[];
+  stage?: "memo" | "sections";
+  error?: string;
+}
 export interface DeepUpdate { analysis: Record<string, string>; keys: string[]; progress: DeepProgress; complete: boolean }
 
 export class DeepApiError extends Error {
@@ -31,8 +39,8 @@ const FATAL = new Set([400, 401, 402, 403, 404]);
 
 export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate | null> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const concurrency = deps.concurrency ?? 3;
-  const retries = deps.retries ?? 2;
+  const concurrency = deps.concurrency ?? 1;
+  const retries = deps.retries ?? 1;
 
   const outline = await deps.fetchOutline();
   if (!outline.enabled || outline.count < 1) {
@@ -57,13 +65,17 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
   store.sections = store.sections || {};
   const failed = new Set<number>();
   let fatalError: string | undefined;
+  let stage: "memo" | "sections" = store.memo ? "sections" : "memo";
 
   const build = (running: boolean, final: boolean): DeepUpdate => {
     const analysis: Record<string, string> = {};
     const keys: string[] = [];
     for (let i = 0; i < total; i++) {
       const s = store.sections[i];
-      if (!s) { if (final) continue; break; } // while running, stop at the first gap
+      if (!s) {
+        if (final || failed.has(i)) continue;
+        break;
+      }
       analysis[s.title] = s.content;
       keys.push(s.title);
     }
@@ -71,7 +83,7 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
     return {
       analysis, keys,
       complete: done >= total,
-      progress: { total, done, failed: [...failed].sort((a, b) => a - b), running, titles: outline.titles, error: fatalError },
+      progress: { total, done, failed: [...failed].sort((a, b) => a - b), running, titles: outline.titles, stage, error: fatalError },
     };
   };
   const publish = (running: boolean, final = false) => { if (!deps.isCancelled()) deps.onUpdate(build(running, final)); };
@@ -86,7 +98,7 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
       try { return await task(); } catch (e: any) {
         lastError = e;
         if (e instanceof DeepApiError && (FATAL.has(e.status) || e.status === 504 || e.message === "timeout")) throw e;
-        if (attempt < maxRetries) await sleep(1500 * (attempt + 1));
+        if (attempt < maxRetries) await sleep(1200 * (attempt + 1));
       }
     }
     throw lastError;
@@ -97,22 +109,36 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
       store.memo = await withRetry(() => deps.fetchMemo(), Math.min(retries, 1));
       deps.save(store);
     }
+    stage = "sections";
+    publish(true);
+
     const memo = store.memo!;
     const queue: number[] = [];
     for (let i = 0; i < total; i++) if (!store.sections[i]) queue.push(i);
 
+    let consecutiveFailures = 0;
     const worker = async () => {
       while (queue.length && !deps.isCancelled() && !fatalError) {
         const index = queue.shift()!;
         try {
           const result = await withRetry(() => deps.fetchSection(index, memo));
+          consecutiveFailures = 0;
           store.sections[index] = result;
           deps.save(store);
           publish(true);
         } catch (e: any) {
           if (deps.isCancelled()) return;
-          if (e instanceof DeepApiError && FATAL.has(e.status)) { fatalError = e.message || String(e.status); failed.add(index); return; }
+          if (e instanceof DeepApiError && FATAL.has(e.status)) {
+            fatalError = e.message || String(e.status);
+            failed.add(index);
+            return;
+          }
           failed.add(index);
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 2) {
+            fatalError = e?.message ? String(e.message) : "section generation failed";
+            return;
+          }
           publish(true);
         }
       }

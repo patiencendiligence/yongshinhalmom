@@ -466,14 +466,14 @@ function extractDeepSectionContent(parsed: any, rawText: string): string {
     const keys = ["content", "text", "body", "section", "analysis", "paragraphs", "report", "answer"];
     for (const k of keys) {
       const candidate = flattenDeepValue(parsed[k]);
-      if (candidate.length >= 200) return candidate;
+      if (candidate.length >= 80) return candidate;
     }
     if (Array.isArray(parsed.sections) && parsed.sections.length > 0) {
       const joined = parsed.sections
         .map((s: any) => flattenDeepValue(s?.content ?? s?.text ?? s?.body ?? s))
         .filter(Boolean)
         .join("\n\n");
-      if (joined.length >= 200) return joined;
+      if (joined.length >= 80) return joined;
     }
     const skip = new Set(["title", "index", "sectionNumber", "sectionTotal", "id", "status"]);
     const combined = Object.entries(parsed)
@@ -481,13 +481,13 @@ function extractDeepSectionContent(parsed: any, rawText: string): string {
       .map(([, v]) => flattenDeepValue(v))
       .filter(Boolean)
       .join("\n\n");
-    if (combined.length >= 200) return combined;
+    if (combined.length >= 80) return combined;
   }
   const cleanedRaw = String(rawText || "")
     .replace(/^```(?:json|markdown|md)?\s*/i, "")
     .replace(/\s*```$/, "")
     .trim();
-  if (cleanedRaw && !cleanedRaw.startsWith("{") && cleanedRaw.length >= 200) {
+  if (cleanedRaw && !cleanedRaw.startsWith("{") && cleanedRaw.length >= 80) {
     return cleanedRaw;
   }
   return "";
@@ -496,7 +496,7 @@ function extractDeepSectionContent(parsed: any, rawText: string): string {
 async function generateDeepResult(
   prompt: string,
   system: string,
-  budgetMs = 45000
+  budgetMs = 48000
 ): Promise<{ parsed: any | null; rawText: string; lastError: string }> {
   const startedAt = Date.now();
   const apiKey = getApiKey();
@@ -512,8 +512,8 @@ async function generateDeepResult(
     for (const modelName of MODELS_TO_TRY) {
       const elapsed = Date.now() - startedAt;
       const remaining = budgetMs - elapsed;
-      if (remaining < 6000) break;
-      const callTimeoutMs = Math.min(20000, remaining);
+      if (remaining < 8000) break;
+      const callTimeoutMs = Math.min(26000, remaining);
 
       try {
         const config: Record<string, any> = {
@@ -671,7 +671,7 @@ app.post("/api/deep/section", async (req, res) => {
     const startedAt = Date.now();
     const { parsed, rawText, lastError } = await generateDeepResult(prompt, system, 45000);
     let content = extractDeepSectionContent(parsed, rawText).trim();
-    if (content.length < 200) {
+    if (content.length < 80) {
       console.error(`[Deep Section ${index}] Failed:`, lastError || `contentLength=${content.length}`);
       return res.status(502).json({ error: lastError ? `section generation failed: ${lastError}` : "section generation failed" });
     }
@@ -683,8 +683,10 @@ app.post("/api/deep/section", async (req, res) => {
       regenerate: (note) => regenerateWithGemini(prompt, system, note),
       tag: "Ganji Guard Deep",
       ...GANJI_RETRY_OPTIONS(),
+      maxFirstMs: 16000,
+      timeoutMs: 15000,
     });
-    if (typeof fixed?.content === "string" && fixed.content.trim().length >= 200) content = fixed.content.trim();
+    if (typeof fixed?.content === "string" && fixed.content.trim().length >= 80) content = fixed.content.trim();
     res.json({ index, title, content });
   } catch (err) {
     console.error("[Deep Section] Error:", err);
@@ -838,13 +840,14 @@ async function tryOpenAI(prompt: string, systemInstruction: string, timeoutMs = 
   }
   const openai = new OpenAI({ apiKey: cleanedKey, timeout: timeoutMs });
   console.log("[OpenAI Fallback] Initiating ChatGPT request with gpt-4o-mini...");
+  const wantsJson = /json/i.test(`${systemInstruction}\n${prompt}`);
   const completion = await openai.chat.completions.create({
     model: "gpt-4o-mini",
     messages: [
       { role: "system", content: systemInstruction },
       { role: "user", content: prompt }
     ],
-    response_format: { type: "json_object" }
+    ...(wantsJson ? { response_format: { type: "json_object" as const } } : {})
   });
   return completion.choices[0]?.message?.content || "";
 }

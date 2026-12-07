@@ -153,29 +153,32 @@ export function useReportFlow(
     }
     console.log(`[Flow] Starting analysis (${level})...`);
 
-    // Check payment status for detailed analysis
-    let actualLevel = level;
+    // Check payment status: auto-upgrade paid users even when entered via 'simple' flow
+    let actualLevel: 'simple' | 'detailed' = level;
     let pendingPayment = false;
+    const hasCustomQuestion = !!(activeData.customQuestion && activeData.customQuestion.trim());
     
     try {
       const isAdmin = user?.email === 'patiencendiligence@gmail.com' || user?.email === 'test@example.com';
       const reportHash = getReportHash(activeData);
-      
+      const localPaid = storageService.isLocalPaid(reportHash);
+      let isKnownPaid = isAdmin || localPaid || !!profile?.isPremium;
+
       if (level === 'detailed') {
         console.log("[Flow] [Detailed] Checking payment status...");
         try {
-          console.log("[Flow] [Detailed] Report Hash:", reportHash);
-          const isPaidForHash = await Promise.race([
-            checkPaymentStatus(reportHash).then(res => { console.log("[Flow] [Detailed] DB Check Success:", res); return res; }),
-            new Promise<boolean>((_, reject) => setTimeout(() => {
-              console.log("[Flow] [Detailed] DB Check Timeout triggered");
-              reject(new Error("PAYMENT_CHECK_TIMEOUT"));
-            }, 5000))
-          ]);
-          const isPaid = isAdmin || isPaidForHash;
-          console.log("[Flow] [Detailed] IsPaid result:", isPaid);
+          if (!isKnownPaid && user) {
+            isKnownPaid = await Promise.race([
+              checkPaymentStatus(reportHash).then(res => { console.log("[Flow] [Detailed] DB Check Success:", res); return res; }),
+              new Promise<boolean>((_, reject) => setTimeout(() => {
+                console.log("[Flow] [Detailed] DB Check Timeout triggered");
+                reject(new Error("PAYMENT_CHECK_TIMEOUT"));
+              }, 5000))
+            ]);
+          }
+          console.log("[Flow] [Detailed] IsPaid result:", isKnownPaid);
           
-          if (!isPaid) {
+          if (!isKnownPaid) {
             console.log("[Flow] [Detailed] Not paid. Downgrading.");
             actualLevel = 'simple';
             pendingPayment = true;
@@ -185,27 +188,28 @@ export function useReportFlow(
           actualLevel = 'simple';
           pendingPayment = true;
         }
-      } else {
-        console.log("[Flow] [Simple] Checking if already paid (non-blocking)...");
-        // For simple mode, we don't await the payment check if we don't want to block the AI result.
-        // But we want to know if we can upgrade. We'll use a very short timeout.
-        checkPaymentStatus(reportHash)
-          .then(isPaid => {
-            if (isPaid || isAdmin) {
-              console.log("[Flow] [Simple] Already paid detected background. Will show as detailed.");
-              // Note: If the user is already in the result screen, we might not want to swap levels mid-view
-              // but handleChoice handles this by setting actualLevel.
-            }
-          })
-          .catch(e => console.warn("[Flow] [Simple] Background check fail:", e));
-          
-        // For simple mode, we just proceed.
-        actualLevel = 'simple';
+      } else if (!hasCustomQuestion && user) {
+        if (!isKnownPaid) {
+          try {
+            isKnownPaid = await Promise.race([
+              checkPaymentStatus(reportHash),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000))
+            ]);
+          } catch {
+            isKnownPaid = false;
+          }
+        }
+        if (isKnownPaid) {
+          console.log("[Flow] [Simple->Detailed] Paid user detected. Auto-requesting deep reading.");
+          actualLevel = 'detailed';
+          pendingPayment = false;
+        }
       }
 
       const year = activeData.targetYear || new Date().getFullYear();
       console.log(`[Flow] Final level: ${actualLevel}. Looking for cache...`);
-      const cached = storageService.findCachedReport(activeData, year, actualLevel);
+      const rawCached = storageService.findCachedReport(activeData, year, actualLevel);
+      const cached = rawCached && !(actualLevel === 'detailed' && rawCached.deepPending) ? rawCached : null;
       
       let result;
       if (cached) {
@@ -213,9 +217,9 @@ export function useReportFlow(
         result = cached;
       } else {
         console.log("[Flow] No cache. Fetching from server...");
-        // Paid reading: show the standard report now and write the deep sections afterwards (see useDeepReading).
+        // Paid reading: show the standard report now and write the deep sections sequentially (see useDeepReading).
         let deepBase: ReportResult | null = null;
-        if (actualLevel === 'detailed' && !(activeData.customQuestion && activeData.customQuestion.trim())) {
+        if (actualLevel === 'detailed' && !hasCustomQuestion) {
           try {
             deepBase = await prepareDeepReport(
               activeData,
@@ -233,7 +237,7 @@ export function useReportFlow(
         try {
           if (deepBase) {
             // cached once every deep section has been written (see useDeepReading)
-          } else if (!activeData.customQuestion || !activeData.customQuestion.trim()) {
+          } else if (!hasCustomQuestion) {
             storageService.setReportCache({
               inputHash: JSON.stringify({
                 birthDate: activeData.birthDate,
@@ -268,7 +272,7 @@ export function useReportFlow(
       }
 
       console.log("[Flow] Success. Transitioning to RESULT.");
-      if (level === 'detailed' && report && report.level === 'simple') {
+      if (actualLevel === 'detailed' && report && report.level === 'simple') {
         // Respect User requirement: Show the complete detailed results generated under the premium prompt
         setReport({
           ...result,

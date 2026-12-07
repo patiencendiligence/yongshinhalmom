@@ -26,7 +26,7 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
     : ko ? "할멈이 심층 풀이를 한 장씩 써 내려가는 중이라네…" : "Grandma is writing your deep reading, page by page…";
 
   const subStatus = !stopped
-    ? progress.done === 0
+    ? progress.done === 0 && progress.stage !== "sections"
       ? (ko ? "사주 전체 맥락을 먼저 정리하고 있네…" : "Preparing your overall reading outline…")
       : next
         ? `${ko ? "다음 장" : "Next"}: ${next}`

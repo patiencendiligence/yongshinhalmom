@@ -769,6 +769,20 @@ export default function MobileGameUI({
           {/* 2. RESULT PREVIEW VIEW */}
           {!isBusy && appState === "RESULT" && report && (
             <div>
+              {report.deepProgress && (
+                <div className="game-note mb-3 text-xs">
+                  {report.deepProgress.running
+                    ? lang === "ko"
+                      ? `심층 풀이를 한 장씩 적고 있네 (${report.deepProgress.done} / ${report.deepProgress.total}장)…`
+                      : `Writing deep reading (${report.deepProgress.done} / ${report.deepProgress.total})…`
+                    : report.deepProgress.error || report.deepProgress.failed.length > 0
+                      ? lang === "ko"
+                        ? `심층 풀이가 잠시 멈췄네 (${report.deepProgress.done} / ${report.deepProgress.total}장). 두루마리를 열어 이어서 보게.`
+                        : `Deep reading paused (${report.deepProgress.done} / ${report.deepProgress.total}). Open the scroll to retry.`
+                      : null}
+                </div>
+              )}
+
               <button
                 type="button"
                 className="game-btn"

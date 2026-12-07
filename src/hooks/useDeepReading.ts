@@ -31,7 +31,13 @@ export function useDeepReading({ report, setReport, userData, lang }: Options) {
     const run = { key: current.deepKey, cancelled: false };
     runRef.current = run;
     void runDeepReading({
-      fetchOutline: () => fetchDeepOutline(lang),
+      fetchOutline: () => current.deepProgress?.total && current.deepProgress.titles.length
+        ? Promise.resolve({
+            enabled: true,
+            count: current.deepProgress.total,
+            titles: current.deepProgress.titles,
+          })
+        : fetchDeepOutline(lang),
       fetchMemo: () => fetchOrCreateDeepMemo(run.key, pillars, lang),
       fetchSection: (index, memo) => fetchDeepSection(pillars, lang, index, memo),
       load: () => loadDeepStore(run.key),

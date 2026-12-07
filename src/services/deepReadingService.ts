@@ -37,7 +37,15 @@ export function clearDeepStore(key: string): void {
 }
 
 async function authHeaders(): Promise<Record<string, string>> {
-  const token = await getFreshAccessToken();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const token = await Promise.race([
+    getFreshAccessToken(),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("authentication timed out")), 5000);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -63,12 +71,20 @@ async function post(path: string, body: unknown, timeoutMs: number): Promise<any
 }
 
 export async function fetchDeepOutline(lang: Language): Promise<DeepOutline> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(`/api/deep/outline?lang=${lang === "en" ? "en" : "ko"}`, { headers: { Accept: "application/json" } });
+    const res = await fetch(`/api/deep/outline?lang=${lang === "en" ? "en" : "ko"}`, {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
     if (!res.ok) return { enabled: false, count: 0, titles: [] };
     const data = await res.json();
     if (data?.enabled && Number.isInteger(data.count) && Array.isArray(data.titles)) return data as DeepOutline;
   } catch { /* fall through */ }
+  finally {
+    clearTimeout(timer);
+  }
   return { enabled: false, count: 0, titles: [] };
 }
 
@@ -88,12 +104,10 @@ export function fetchOrCreateDeepMemo(key: string, pillars: Pillars, lang: Langu
     return memo;
   });
   deepMemoRequests.set(key, request);
-  void request.then(
-    () => {
-      if (deepMemoRequests.get(key) === request) deepMemoRequests.delete(key);
-    },
-    () => {}
-  );
+  const clearRequest = () => {
+    if (deepMemoRequests.get(key) === request) deepMemoRequests.delete(key);
+  };
+  void request.then(clearRequest, clearRequest);
   return request;
 }
 

@@ -610,10 +610,11 @@ async function generateDeepResult(
     lastError = "GEMINI_API_KEY missing";
   }
 
-  if (hasOpenAI) {
-    const openAiBudget = Math.max(12000, budgetMs - (Date.now() - startedAt));
+  const remainingBudget = budgetMs - (Date.now() - startedAt);
+  if (hasOpenAI && remainingBudget > 0) {
+    const openAiBudget = Math.min(16000, remainingBudget);
     try {
-      const text = await withTimeout(tryOpenAI(prompt, system, Math.min(16000, openAiBudget)), Math.min(17000, openAiBudget), "OpenAI gpt-4o-mini");
+      const text = await withTimeout(tryOpenAI(prompt, system, openAiBudget), openAiBudget, "OpenAI gpt-4o-mini");
       if (text) {
         lastText = text;
         try {

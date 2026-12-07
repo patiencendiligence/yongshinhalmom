@@ -5,6 +5,8 @@ import { ReportResult, getReport, getUserPillars } from "./geminiService";
 
 type Pillars = { yearPillar: string; monthPillar: string; dayPillar: string; timePillar: string };
 
+const deepMemoRequests = new Map<string, Promise<string>>();
+
 // KST date keeps the stored progress valid for the day the titles/years were generated for
 const kstDay = () => new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
 
@@ -74,6 +76,29 @@ export async function fetchDeepMemo(pillars: Pillars, lang: Language): Promise<s
   const json = await post("/api/deep/memo", { pillars, lang }, 45000);
   if (typeof json?.memo !== "string" || json.memo.trim().length < 20) throw new DeepApiError(502, "memo failed");
   return json.memo;
+}
+
+export function fetchOrCreateDeepMemo(key: string, pillars: Pillars, lang: Language): Promise<string> {
+  const existing = deepMemoRequests.get(key);
+  if (existing) return existing;
+
+  const request = fetchDeepMemo(pillars, lang).then((memo) => {
+    const store = loadDeepStore(key);
+    saveDeepStore(key, { ...store, memo });
+    return memo;
+  });
+  deepMemoRequests.set(key, request);
+  void request.then(
+    () => {
+      if (deepMemoRequests.get(key) === request) deepMemoRequests.delete(key);
+    },
+    () => {}
+  );
+  return request;
+}
+
+export function clearDeepMemoRequest(key: string): void {
+  deepMemoRequests.delete(key);
 }
 
 export async function fetchDeepSection(pillars: Pillars, lang: Language, index: number, memo: string): Promise<SectionResult> {

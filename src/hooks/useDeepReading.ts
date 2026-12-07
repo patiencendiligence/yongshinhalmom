@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ReportResult, getUserPillars } from "../services/geminiService";
 import { runDeepReading } from "../lib/deepRunner";
 import {
-  fetchDeepMemo, fetchDeepOutline, fetchDeepSection, loadDeepStore, saveDeepStore, clearDeepStore,
+  fetchOrCreateDeepMemo, fetchDeepOutline, fetchDeepSection, loadDeepStore, saveDeepStore, clearDeepStore, clearDeepMemoRequest,
 } from "../services/deepReadingService";
 import { storageService } from "../services/storageService";
 import { Language } from "../lib/translations";
@@ -32,7 +32,7 @@ export function useDeepReading({ report, setReport, userData, lang }: Options) {
     runRef.current = run;
     void runDeepReading({
       fetchOutline: () => fetchDeepOutline(lang),
-      fetchMemo: () => fetchDeepMemo(pillars, lang),
+      fetchMemo: () => fetchOrCreateDeepMemo(run.key, pillars, lang),
       fetchSection: (index, memo) => fetchDeepSection(pillars, lang, index, memo),
       load: () => loadDeepStore(run.key),
       save: (store) => saveDeepStore(run.key, store),
@@ -91,6 +91,8 @@ export function useDeepReading({ report, setReport, userData, lang }: Options) {
   }, [report]);
 
   const retry = useCallback(() => {
+    const key = reportRef.current?.deepKey;
+    if (key) clearDeepMemoRequest(key);
     if (runRef.current) {
       runRef.current.cancelled = true;
       runRef.current = null;

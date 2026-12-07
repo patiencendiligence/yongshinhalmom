@@ -1,9 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppState } from "../components/MainApp";
-import { ReportResult, getReport } from "../services/geminiService";
+import { ReportResult, getReport, getUserPillars } from "../services/geminiService";
 import { useDeepReading } from "./useDeepReading";
-import { prepareDeepReport } from "../services/deepReadingService";
+import { deepStoreKey, fetchOrCreateDeepMemo, loadDeepStore, prepareDeepReport } from "../services/deepReadingService";
 import { getReportHash } from "../lib/hashUtils";
 import { storageService } from "../services/storageService";
 import { Language, translations } from "../lib/translations";
@@ -217,6 +217,17 @@ export function useReportFlow(
         result = cached;
       } else {
         console.log("[Flow] No cache. Fetching from server...");
+        if (actualLevel === 'detailed' && !hasCustomQuestion) {
+          const pillars = getUserPillars(activeData);
+          if (pillars) {
+            const key = deepStoreKey(pillars, lang);
+            if (!loadDeepStore(key).memo) {
+              void fetchOrCreateDeepMemo(key, pillars, lang).catch((e) => {
+                console.warn("[Flow] Deep memo prefetch failed:", e);
+              });
+            }
+          }
+        }
         // Paid reading: show the standard report now and write the deep sections sequentially (see useDeepReading).
         let deepBase: ReportResult | null = null;
         if (actualLevel === 'detailed' && !hasCustomQuestion) {

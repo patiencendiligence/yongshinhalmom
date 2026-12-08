@@ -97,7 +97,7 @@ export async function runDeepReading(deps: DeepRunnerDeps): Promise<DeepUpdate |
       if (deps.isCancelled()) throw new Error("cancelled");
       try { return await task(); } catch (e: any) {
         lastError = e;
-        if (e instanceof DeepApiError && (FATAL.has(e.status) || e.status >= 500 || e.message === "timeout")) throw e;
+        if (e instanceof DeepApiError && (FATAL.has(e.status) || e.status >= 500 || /timeout|timed out/i.test(e.message))) throw e;
         if (attempt < maxRetries) await sleep(1200 * (attempt + 1));
       }
     }

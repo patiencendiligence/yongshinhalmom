@@ -41,7 +41,7 @@ async function authHeaders(): Promise<Record<string, string>> {
   const token = await Promise.race([
     getFreshAccessToken(),
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("authentication timed out")), 5000);
+      timer = setTimeout(() => reject(new Error("authentication timed out")), 12000);
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);

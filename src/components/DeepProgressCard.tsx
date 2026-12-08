@@ -13,8 +13,9 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
   const total = Math.max(1, progress.total);
   const pct = Math.min(100, Math.round((progress.done / total) * 100));
   const stopped = !progress.running && (progress.failed.length > 0 || !!progress.error);
-  const paymentIssue = !!progress.error && /payment|login|session/i.test(progress.error);
-  const timeoutIssue = !!progress.error && /timeout|504|timed out/i.test(progress.error);
+  const authTimeoutIssue = !!progress.error && /authentication.*timed out|auth.*timeout/i.test(progress.error);
+  const paymentIssue = !authTimeoutIssue && !!progress.error && /payment|login|session/i.test(progress.error);
+  const timeoutIssue = !authTimeoutIssue && !!progress.error && /timeout|504|timed out/i.test(progress.error);
   const next = progress.titles[Math.min(progress.done, progress.titles.length - 1)];
 
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -31,9 +32,11 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
   const title = stopped
     ? paymentIssue
       ? ko ? "결제 확인이 안 돼서 더 풀지 못했네. 로그인과 결제 상태를 확인해 보게." : "I couldn't confirm your payment, so I can't continue. Check your login and payment."
-      : timeoutIssue
-        ? ko ? "글을 쓰는 데 시간이 너무 오래 걸려 잠시 멈췄네. 다시 눌러 이어서 풀어보게." : "Writing took too long and paused. Tap below to continue."
-        : ko ? "심층 풀이를 불러오는 중에 멈췄네. 다시 풀어보게." : "A few pages didn't come through. Try again."
+      : authTimeoutIssue
+        ? ko ? "로그인 세션을 확인하는 데 시간이 오래 걸려 잠시 멈췄네. 다시 눌러 이어서 풀어보게." : "Checking your login session took too long and paused. Tap below to continue."
+        : timeoutIssue
+          ? ko ? "글을 쓰는 데 시간이 너무 오래 걸려 잠시 멈췄네. 다시 눌러 이어서 풀어보게." : "Writing took too long and paused. Tap below to continue."
+          : ko ? "심층 풀이를 불러오는 중에 멈췄네. 다시 풀어보게." : "A few pages didn't come through. Try again."
     : ko ? "할멈이 심층 풀이를 한 장씩 써 내려가는 중이라네…" : "Grandma is writing your deep reading, page by page…";
 
   const subStatus = !stopped

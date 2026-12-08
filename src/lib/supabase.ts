@@ -28,24 +28,79 @@ export function getSupabase(): SupabaseClient | null {
   }
 }
 
-export async function getFreshAccessToken(): Promise<string | null> {
-  const client = getSupabase();
-  if (!client) return null;
+function readStoredSessionToken(): { token: string; expiresAtMs: number } | null {
+  if (typeof window === "undefined") return null;
   try {
-    const { data } = await client.auth.getSession();
-    const session = data?.session;
-    if (!session) return null;
-    const expiresAt = typeof session.expires_at === "number" ? session.expires_at * 1000 : 0;
-    if (expiresAt && expiresAt - Date.now() < 60_000) {
-      const { data: refreshed } = await client.auth.refreshSession();
-      if (refreshed?.session?.access_token) {
-        return refreshed.session.access_token;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key || !/^sb-.*-auth-token$/i.test(key)) continue;
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      const sessionObj = parsed?.access_token ? parsed : parsed?.currentSession?.access_token ? parsed.currentSession : null;
+      const token = typeof sessionObj?.access_token === "string" ? sessionObj.access_token : "";
+      if (!token) continue;
+      const expiresAtMs = typeof sessionObj?.expires_at === "number" ? sessionObj.expires_at * 1000 : 0;
+      if (!expiresAtMs || expiresAtMs > Date.now() + 5_000) {
+        return { token, expiresAtMs };
       }
     }
-    return session.access_token || null;
   } catch {
-    return null;
+    // ignore storage read errors
   }
+  return null;
+}
+
+function withAuthTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("AUTH_TIMEOUT")), ms);
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+let inFlightTokenPromise: Promise<string | null> | null = null;
+
+export async function getFreshAccessToken(): Promise<string | null> {
+  if (inFlightTokenPromise) return inFlightTokenPromise;
+
+  inFlightTokenPromise = (async () => {
+    const client = getSupabase();
+    if (!client) return null;
+
+    const stored = readStoredSessionToken();
+    try {
+      const { data } = await withAuthTimeout(client.auth.getSession(), 4500);
+      const session = data?.session;
+      if (!session) return stored?.token || null;
+
+      const expiresAt = typeof session.expires_at === "number" ? session.expires_at * 1000 : 0;
+      if (expiresAt && expiresAt - Date.now() < 60_000) {
+        try {
+          const { data: refreshed } = await withAuthTimeout(client.auth.refreshSession(), 6000);
+          if (refreshed?.session?.access_token) {
+            return refreshed.session.access_token;
+          }
+        } catch {
+          // If refresh fails/times out but existing token is not expired yet, still use it
+          if (expiresAt > Date.now() + 5_000 && session.access_token) {
+            return session.access_token;
+          }
+        }
+      }
+      return session.access_token || stored?.token || null;
+    } catch {
+      return stored?.token || null;
+    }
+  })().finally(() => {
+    inFlightTokenPromise = null;
+  });
+
+  return inFlightTokenPromise;
 }
 
 export const supabase = new Proxy({} as SupabaseClient, {

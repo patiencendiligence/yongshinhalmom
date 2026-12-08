@@ -31,20 +31,64 @@ function cleanServerEnv(val: unknown): string {
   return String(val).replace(/^['"]+|['"]+$/g, "").replace(/[\r\n\t]+/g, "").trim();
 }
 
+function normalizeSupabaseUrl(raw: unknown): string {
+  const s = cleanServerEnv(raw);
+  if (!s) return "";
+  if (/^https?:\/\/[^/\s]+/i.test(s)) return s.replace(/\/+$/, "");
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(s)) return `https://${s.replace(/\/+$/, "")}`;
+  if (/^[a-z0-9]{15,30}$/i.test(s)) return `https://${s}.supabase.co`;
+  return "";
+}
+
+function resolveSupabaseUrl(): string {
+  const candidates = [
+    process.env.SUPABASE_URL,
+    process.env.VITE_SUPABASE_URL,
+    process.env.NEXT_PUBLIC_SUPABASE_URL,
+  ];
+  // Prefer candidates that are already explicit http(s) URLs so a malformed entry won't shadow a valid one
+  for (const raw of candidates) {
+    const cleaned = cleanServerEnv(raw);
+    if (/^https?:\/\/[^/\s]+/i.test(cleaned)) {
+      return cleaned.replace(/\/+$/, "");
+    }
+  }
+  for (const raw of candidates) {
+    const normalized = normalizeSupabaseUrl(raw);
+    if (normalized) return normalized;
+  }
+  return "";
+}
+
+function resolveSupabaseKey(candidates: Array<unknown>): string {
+  for (const raw of candidates) {
+    const cleaned = cleanServerEnv(raw);
+    if (cleaned) return cleaned;
+  }
+  return "";
+}
+
 // Supabase Admin Client holder
 let _supabaseAdmin: any = null;
 
 function getSupabaseAdmin() {
   if (!_supabaseAdmin) {
-    const url = cleanServerEnv(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
-    const key = cleanServerEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const url = resolveSupabaseUrl();
+    const key = resolveSupabaseKey([
+      process.env.SUPABASE_SERVICE_ROLE_KEY,
+      process.env.SUPABASE_SERVICE_KEY,
+    ]);
 
     if (!url || !key || !/^https?:\/\//i.test(url)) {
-      console.error("[Supabase Admin] URL or Key missing", { url: !!url, key: !!key });
+      console.error("[Supabase Admin] URL or Key missing", {
+        hasUrl: !!url,
+        validUrl: /^https?:\/\//i.test(url),
+        hasKey: !!key,
+      });
       throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.");
     }
 
-    console.log(`[Supabase Admin] Initializing with URL: ${url.substring(0, 20)}...`);
+    console.log("[Supabase Admin] Initialized");
 
     _supabaseAdmin = createClient(url, key, {
       auth: {
@@ -57,8 +101,12 @@ function getSupabaseAdmin() {
 }
 
 function getSupabaseForUser(token: string) {
-  const url = cleanServerEnv(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL);
-  const anonKey = cleanServerEnv(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY);
+  const url = resolveSupabaseUrl();
+  const anonKey = resolveSupabaseKey([
+    process.env.SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  ]);
   if (!url || !anonKey || !/^https?:\/\//i.test(url)) {
     throw new Error("SUPABASE_URL and SUPABASE_ANON_KEY are required.");
   }

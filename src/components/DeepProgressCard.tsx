@@ -25,6 +25,9 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
     return () => window.clearInterval(id);
   }, [progress.running, progress.done, progress.stage]);
 
+  // safety net: if a single step has been silent for 2 minutes, let the user restart it
+  const stalled = progress.running && elapsedSec >= 120;
+
   const title = stopped
     ? paymentIssue
       ? ko ? "결제 확인이 안 돼서 더 풀지 못했네. 로그인과 결제 상태를 확인해 보게." : "I couldn't confirm your payment, so I can't continue. Check your login and payment."
@@ -63,12 +66,17 @@ export default function DeepProgressCard({ progress, lang, onRetry }: Props) {
         {subStatus ? ` · ${subStatus}` : ""}
         {!stopped && elapsedSec > 0 ? ` (${elapsedSec}${ko ? "초" : "s"})` : ""}
       </div>
+      {stalled && (
+        <div className="mt-2 text-xs font-sans text-ink-black/45 dark:text-white/45">
+          {ko ? "응답이 너무 오래 걸리고 있네. 아래 버튼으로 다시 시도해 보게." : "This is taking too long. Use the button below to try again."}
+        </div>
+      )}
       {stopped && progress.error && !paymentIssue && (
         <div className="mt-2 text-xs font-sans text-ink-black/45 dark:text-white/45 break-words">
           {progress.error}
         </div>
       )}
-      {stopped && onRetry && (
+      {(stopped || stalled) && onRetry && (
         <button
           type="button"
           onClick={onRetry}

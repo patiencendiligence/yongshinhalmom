@@ -53,6 +53,12 @@ export interface ReportResult {
   deepKey?: string;
   deepKeys?: string[];
   deepProgress?: DeepProgress;
+  // everything the background writer needs, so it never depends on any other state
+  deepCtx?: {
+    pillars: { yearPillar: string; monthPillar: string; dayPillar: string; timePillar: string };
+    inputHash: string;
+    year: number;
+  };
 }
 
 

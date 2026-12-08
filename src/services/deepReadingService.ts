@@ -148,5 +148,10 @@ export async function prepareDeepReport(
     deepKey: deepStoreKey(pillars, lang),
     deepKeys: [],
     deepProgress: { total: outline.count, done: 0, failed: [], running: true, titles: outline.titles },
+    deepCtx: {
+      pillars,
+      inputHash: JSON.stringify({ birthDate: userData.birthDate, birthTime: userData.birthTime, isLunar: userData.isLunar, gender: userData.gender }),
+      year: userData.targetYear || new Date().getFullYear(),
+    },
   };
 }

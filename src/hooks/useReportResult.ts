@@ -459,7 +459,7 @@ export function useReportResult({
     
     // If no explicit wrapper key is found, fall back to checking top-level keys
     if (!deepData && swappedReport && typeof swappedReport === 'object') {
-      const knownKeys = ['summary', 'sections', 'luckInfo', 'todaysFortune', 'zodiac', 'title', 'content', 'id', 'level', 'language', 'createdAt', 'userId', 'paymentStatus', 'deepPending', 'deepKey', 'deepKeys', 'deepProgress'];
+      const knownKeys = ['summary', 'sections', 'luckInfo', 'todaysFortune', 'zodiac', 'title', 'content', 'id', 'level', 'language', 'createdAt', 'userId', 'paymentStatus', 'deepPending', 'deepKey', 'deepKeys', 'deepProgress', 'deepCtx'];
       const hasPremiumKeys = Object.keys(swappedReport).some(k => !knownKeys.includes(k) && typeof swappedReport[k] === 'object');
       if (hasPremiumKeys) {
         deepData = swappedReport;
@@ -467,7 +467,7 @@ export function useReportResult({
     }
 
     if (deepData && typeof deepData === 'object') {
-      const knownKeys = ['summary', 'sections', 'luckInfo', 'todaysFortune', 'zodiac', 'title', 'content', 'id', 'level', 'language', 'createdAt', 'userId', 'paymentStatus', 'deepPending', 'deepKey', 'deepKeys', 'deepProgress'];
+      const knownKeys = ['summary', 'sections', 'luckInfo', 'todaysFortune', 'zodiac', 'title', 'content', 'id', 'level', 'language', 'createdAt', 'userId', 'paymentStatus', 'deepPending', 'deepKey', 'deepKeys', 'deepProgress', 'deepCtx'];
       Object.entries(deepData).forEach(([key, val]) => {
         if (deepData === swappedReport && knownKeys.includes(key)) {
           return; // Skip standard root keys

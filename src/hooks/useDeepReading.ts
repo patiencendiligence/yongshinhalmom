@@ -10,7 +10,8 @@ import { Language } from "../lib/translations";
 interface Options {
   report: ReportResult | null;
   setReport: React.Dispatch<React.SetStateAction<ReportResult | null>>;
-  userData: any;
+  /** Only a fallback for reports created before `deepCtx` existed. */
+  userData?: any;
   lang: Language;
 }
 
@@ -23,10 +24,28 @@ export function useDeepReading({ report, setReport, userData, lang }: Options) {
 
   useEffect(() => {
     const current = reportRef.current;
-    if (!current || !current.deepPending || current.level !== "detailed" || !current.deepKey || !userData) return;
+    if (!current || !current.deepPending || current.level !== "detailed" || !current.deepKey) return;
     if (runRef.current && runRef.current.key === current.deepKey && !runRef.current.cancelled) return;
-    const pillars = getUserPillars(userData);
-    if (!pillars) return;
+    // Everything comes from the report itself (deepCtx), so the writer also starts when the report was
+    // built from data passed in directly (login/payment return, saved profile...) and `userData` is empty.
+    const ctx = current.deepCtx ?? (userData
+      ? {
+          pillars: getUserPillars(userData),
+          inputHash: JSON.stringify({ birthDate: userData.birthDate, birthTime: userData.birthTime, isLunar: userData.isLunar, gender: userData.gender }),
+          year: userData.targetYear || new Date().getFullYear(),
+        }
+      : null);
+    const pillars = ctx?.pillars;
+    if (!ctx || !pillars) {
+      // never leave the progress card spinning when the writer cannot start
+      const key = current.deepKey;
+      setReport((prev) =>
+        prev && prev.deepKey === key && prev.deepProgress
+          ? { ...prev, deepProgress: { ...prev.deepProgress, running: false, error: "missing deep context" } }
+          : prev
+      );
+      return;
+    }
 
     const run = { key: current.deepKey, cancelled: false };
     runRef.current = run;
@@ -56,8 +75,8 @@ export function useDeepReading({ report, setReport, userData, lang }: Options) {
           };
           try {
             storageService.setReportCache({
-              inputHash: JSON.stringify({ birthDate: userData.birthDate, birthTime: userData.birthTime, isLunar: userData.isLunar, gender: userData.gender }),
-              year: userData.targetYear || new Date().getFullYear(),
+              inputHash: ctx.inputHash,
+              year: ctx.year,
               level: "detailed",
               date: new Date().toISOString().split("T")[0],
               result: finalReport,

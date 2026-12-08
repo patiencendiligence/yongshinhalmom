@@ -145,7 +145,6 @@ export default function InputForm({ onSubmit, initialData, lang, onLoadSavedQna 
           <input
             type="text"
             placeholder={t.placePlaceholder}
-            maxLength={80}
             className="w-full bg-transparent border-b border-ink-black/15 dark:border-white/10 px-0 py-4 outline-none focus:border-ink-black dark:focus:border-white transition-all font-serif text-3xl text-ink-black dark:text-white placeholder:text-ink-black/12 dark:placeholder:text-white/12"
             value={formData.birthPlace}
             onChange={(e) => setFormData({ ...formData, birthPlace: e.target.value })}

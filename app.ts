@@ -253,102 +253,14 @@ app.use((req: any, res: any, next: any) => {
   next();
 });
 
-app.use(express.json({ limit: "32kb" }));
-app.use(express.urlencoded({ extended: true, limit: "32kb" }));
-
-interface RateBucket {
-  timestamps: number[];
-}
-
-const rateLimitBuckets = new Map<string, RateBucket>();
-
-function getClientIp(req: any): string {
-  const xff = req.headers?.["x-forwarded-for"];
-  if (typeof xff === "string" && xff.trim()) {
-    return xff.split(",")[0].trim();
-  }
-  if (Array.isArray(xff) && xff.length > 0) {
-    return String(xff[0]).split(",")[0].trim();
-  }
-  return String(req.ip || req.socket?.remoteAddress || "unknown");
-}
-
-function createRateLimiter(options: { keyPrefix: string; windowMs: number; max: number }) {
-  const { keyPrefix, windowMs, max } = options;
-  return (req: any, res: any, next: any) => {
-    const now = Date.now();
-    const ip = getClientIp(req);
-    const key = `${keyPrefix}:${ip}`;
-    const cutoff = now - windowMs;
-
-    if (rateLimitBuckets.size > 2000) {
-      for (const [k, bucket] of rateLimitBuckets.entries()) {
-        if (bucket.timestamps.every((ts) => ts <= cutoff)) {
-          rateLimitBuckets.delete(k);
-        }
-      }
-    }
-
-    const bucket = rateLimitBuckets.get(key) || { timestamps: [] };
-    bucket.timestamps = bucket.timestamps.filter((ts) => ts > cutoff);
-
-    if (bucket.timestamps.length >= max) {
-      const oldest = bucket.timestamps[0] || now;
-      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-      res.setHeader("Retry-After", String(retryAfterSec));
-      return res.status(429).json({
-        error: "Too many requests. Please wait a moment and try again.",
-      });
-    }
-
-    bucket.timestamps.push(now);
-    rateLimitBuckets.set(key, bucket);
-    next();
-  };
-}
-
-const aiReportLimiter = createRateLimiter({ keyPrefix: "ai-report", windowMs: 10 * 60_000, max: 15 });
-const deepReadingLimiter = createRateLimiter({ keyPrefix: "deep-read", windowMs: 10 * 60_000, max: 45 });
-const issueReportLimiter = createRateLimiter({ keyPrefix: "issue", windowMs: 15 * 60_000, max: 5 });
-const paymentCheckLimiter = createRateLimiter({ keyPrefix: "pay-check", windowMs: 5 * 60_000, max: 30 });
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 function getAdminEmails(): string[] {
   return String(process.env.ADMIN_EMAILS || "")
     .split(",")
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
-}
-
-function hasSupabaseServerConfig(): boolean {
-  const url = resolveSupabaseUrl();
-  const serviceKey = resolveSupabaseKey([
-    process.env.SUPABASE_SERVICE_ROLE_KEY,
-    process.env.SUPABASE_SERVICE_KEY,
-  ]);
-  const anonKey = resolveSupabaseKey([
-    process.env.SUPABASE_ANON_KEY,
-    process.env.VITE_SUPABASE_ANON_KEY,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-  ]);
-  return Boolean(url && (serviceKey || anonKey));
-}
-
-function validatePillarsPayload(pillars: any): boolean {
-  return Boolean(
-    pillars &&
-    typeof pillars === "object" &&
-    isValidPillar(pillars.yearPillar) &&
-    isValidPillar(pillars.monthPillar) &&
-    isValidPillar(pillars.dayPillar) &&
-    (!pillars.timePillar || isValidPillar(pillars.timePillar))
-  );
-}
-
-function sanitizeClientError(rawMessage: string, fallback: string): string {
-  if (/timed out|timeout/i.test(rawMessage)) {
-    return `${fallback} timed out`;
-  }
-  return fallback;
 }
 
 // --- Legacy Base Path Redirect Middleware ---
@@ -534,7 +446,7 @@ app.post("/api/webhook/gumroad", async (req: any, res: any) => {
 });
 
 
-app.get("/api/check-payment", paymentCheckLimiter, async (req, res) => {
+app.get("/api/check-payment", async (req, res) => {
   res.set("Cache-Control", "no-store");
   const adminEmails = getAdminEmails();
 
@@ -817,7 +729,13 @@ async function deepGate(req: any, res: any): Promise<{ pillars: any; lang: strin
     return null;
   }
   const pillars = req.body?.pillars;
-  if (!validatePillarsPayload(pillars)) {
+  const valid =
+    pillars &&
+    isValidPillar(pillars.yearPillar) &&
+    isValidPillar(pillars.monthPillar) &&
+    isValidPillar(pillars.dayPillar) &&
+    (!pillars.timePillar || isValidPillar(pillars.timePillar));
+  if (!valid) {
     res.status(400).json({ error: "pillars required" });
     return null;
   }
@@ -831,7 +749,7 @@ app.get("/api/deep/outline", (req, res) => {
   res.json({ enabled: true, count: PAID_DEEP_SECTIONS.length, titles: deepVars({}, lang).titles });
 });
 
-app.post("/api/deep/memo", deepReadingLimiter, async (req, res) => {
+app.post("/api/deep/memo", async (req, res) => {
   try {
     const gate = await deepGate(req, res);
     if (!gate) return;
@@ -849,7 +767,7 @@ app.post("/api/deep/memo", deepReadingLimiter, async (req, res) => {
     const memo = sanitizeMemo(memoSource);
     if (!memo) {
       console.error("[Deep Memo] Failed to produce memo:", lastError || `rawLength=${rawText.length}`);
-      return res.status(502).json({ error: sanitizeClientError(lastError, "memo generation failed") });
+      return res.status(502).json({ error: lastError ? `memo generation failed: ${lastError}` : "memo generation failed" });
     }
     res.json({ memo });
   } catch (err) {
@@ -858,7 +776,7 @@ app.post("/api/deep/memo", deepReadingLimiter, async (req, res) => {
   }
 });
 
-app.post("/api/deep/section", deepReadingLimiter, async (req, res) => {
+app.post("/api/deep/section", async (req, res) => {
   try {
     const gate = await deepGate(req, res);
     if (!gate) return;
@@ -889,7 +807,7 @@ app.post("/api/deep/section", deepReadingLimiter, async (req, res) => {
     let content = extractDeepSectionContent(parsed, rawText).trim();
     if (content.length < 80) {
       console.error(`[Deep Section ${index}] Failed:`, lastError || `contentLength=${content.length}`);
-      return res.status(502).json({ error: sanitizeClientError(lastError, "section generation failed") });
+      return res.status(502).json({ error: lastError ? `section generation failed: ${lastError}` : "section generation failed" });
     }
 
     const fixed: any = await fixForeignGanji({
@@ -1160,37 +1078,12 @@ const GANJI_RETRY_OPTIONS = () => ({
 });
 
 // Gemini report API with OpenAI fallback
-app.post("/api/generate-report", aiReportLimiter, async (req, res) => {
+app.post("/api/generate-report", async (req, res) => {
   try {
-    const { pillars, zodiac, targetYear, lang, level, customQuestion } = req.body || {};
-    if (!validatePillarsPayload(pillars)) {
-      return res.status(400).json({ error: "valid pillars required" });
-    }
-    if (zodiac !== undefined && (!Number.isInteger(zodiac) || zodiac < 0 || zodiac > 11)) {
-      return res.status(400).json({ error: "invalid zodiac" });
-    }
-    if (targetYear !== undefined && (!Number.isInteger(targetYear) || targetYear < 1900 || targetYear > 2100)) {
-      return res.status(400).json({ error: "invalid targetYear" });
-    }
-    if (customQuestion !== undefined && (typeof customQuestion !== "string" || customQuestion.trim().length > 500)) {
-      return res.status(400).json({ error: "customQuestion must be a string up to 500 characters" });
-    }
+    const { pillars, zodiac, targetYear, lang, level, customQuestion } = req.body;
+    if (!pillars?.yearPillar) return res.status(400).json({ error: "pillars calculation required" });
 
-    const normalizedLang = lang === "en" ? "en" : "ko";
-    const normalizedLevel = level === "detailed" ? "detailed" : "simple";
     const correctZodiacIndex = zodiac !== undefined ? zodiac : 0;
-
-    if (normalizedLevel === "detailed" && process.env.DEEP_PAYMENT_CHECK !== "off" && hasSupabaseServerConfig()) {
-      const access = await verifyPaidAccess(req.headers.authorization, {
-        enabled: true,
-        getAdmin: getSupabaseAdmin,
-        getUserClient: getSupabaseForUser,
-        adminEmails: getAdminEmails(),
-      });
-      if (access.ok === false) {
-        return res.status(access.status).json({ error: access.error });
-      }
-    }
 
     // Security Guardrail: Defense against malicious inputs, prompt injections & bug-inducing strings
     if (
@@ -1212,11 +1105,11 @@ app.post("/api/generate-report", aiReportLimiter, async (req, res) => {
     
     const currentYear = targetYear || kstNow.getFullYear();
 
-    const promptVars = buildPromptVars(pillars, normalizedLang);
+    const promptVars = buildPromptVars(pillars, lang || "ko");
     const systemInstructionToUse = renderPromptTokens(
       `${SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`,
       promptVars,
-      normalizedLang
+      lang || "ko"
     );
 
     let detailTemplateContent = PROMPT_PAID_DETAIL_TEMPLATE;
@@ -1226,11 +1119,11 @@ app.post("/api/generate-report", aiReportLimiter, async (req, res) => {
 
     const promptTemplate = `
     ${baseTemplate}
-    ${normalizedLevel === "detailed" ? detailTemplateContent : ""}
-    ${normalizedLevel === "detailed" ? detailPrintContent : ""}
+    ${level === "detailed" ? detailTemplateContent : ""}
+    ${level === "detailed" ? detailPrintContent : ""}
     `;
 
-    let finalPrompt = renderPromptTokens(promptTemplate, promptVars, normalizedLang)
+    let finalPrompt = renderPromptTokens(promptTemplate, promptVars, lang || "ko")
       .replace(/{{currentYear}}/g, String(currentYear))
       .replace(/{{today}}/g, kstToday)
       .replace(/{{yearPillar}}/g, pillars.yearPillar || "")
@@ -1238,21 +1131,21 @@ app.post("/api/generate-report", aiReportLimiter, async (req, res) => {
       .replace(/{{dayPillar}}/g, pillars.dayPillar || "")
       .replace(/{{timePillar}}/g, pillars.timePillar || "")
       .replace(/{{zodiac}}/g, String(correctZodiacIndex))
-      .replace(/{{analysisLevel}}/g, normalizedLevel).replace(/{{language}}/g, normalizedLang);
+      .replace(/{{analysisLevel}}/g, level || "simple").replace(/{{language}}/g, lang || "ko");
 
     if (customQuestion && customQuestion.trim()) {
       finalPrompt += `
       
       ---
       [사용자 직접 질문 사항 - 자네가 가장 궁금한 질문]
-      질문 내용: "${customQuestion.trim()}"
+      질문 내용: "${customQuestion}"
       
       자네는 사용자의 사주 정보(년주: ${pillars.yearPillar}, 월주: ${pillars.monthPillar}, 일주: ${pillars.dayPillar}, 시주: ${pillars.timePillar})와 대운, 오행, 명리, 역학적 기운의 흐름을 바탕으로 위의 질문에 대해 대단히 구체적이고 명확하게 답변한다.
       
       사용자가 직접 던진 질문이므로, 반환되는 JSON 데이터의 'sections' 배열의 가장 맨 앞(첫 번째) 요소로 다음 정보의 섹션을 생성해서 추가한다:
       {
         "title": "할멈의 명쾌한 답변",
-        "content": "이곳에 사용자의 사주와 오행, 명리학적 기운을 철저하게 분석하여 사용자의 질문 '${customQuestion.trim()}'에 대해 아주 자세하고 정성스럽게 답한 응답 내용을 구수하고 연륜이 묻어나는 할멈의 존댓말 사투리로 작성. 최소 400자 이상 아주 정밀하고 깊이 있는 통찰을 적어준다."
+        "content": "이곳에 사용자의 사주와 오행, 명리학적 기운을 철저하게 분석하여 사용자의 질문 '${customQuestion}'에 대해 아주 자세하고 정성스럽게 답한 응답 내용을 구수하고 연륜이 묻어나는 할멈의 존댓말 사투리로 작성. 최소 400자 이상 아주 정밀하고 깊이 있는 통찰을 적어준다."
       }
       `;
     }
@@ -1282,15 +1175,11 @@ app.post("/api/generate-report", aiReportLimiter, async (req, res) => {
           if (!modelName.startsWith("gemini-4-")) {
             config.temperature = 0.1;
           }
-          const response = await withTimeout(
-            ai.models.generateContent({
-              model: modelName,
-              contents: prompt,
-              config
-            }),
-            25000,
-            `Gemini ${modelName}`
-          );
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config
+          });
 
           let text = response.text || "";
           if (text) {
@@ -1338,26 +1227,21 @@ app.post("/api/generate-report", aiReportLimiter, async (req, res) => {
       return res.json(parsed);
     }
 
-    res.status(502).json({
-      error: sanitizeClientError(lastErrorMessage, "Report generation failed")
+    res.status(500).json({
+      error: `All AI model generation attempts failed (Gemini and OpenAI)${lastErrorMessage ? `: ${lastErrorMessage}` : ""}`
     });
   } catch (globalErr: any) {
     console.error("[Gemini Server] Global route handler caught error:", globalErr);
-    res.status(500).json({ error: "An unexpected error occurred during report generation." });
+    res.status(500).json({ error: globalErr.message || "An unexpected error occurred during report generation." });
   }
 });
 
 // Daily guide API with OpenAI fallback
-app.post("/api/generate-daily", aiReportLimiter, async (req, res) => {
+app.post("/api/generate-daily", async (req, res) => {
   try {
-    const { pillars, zodiac, lang } = req.body || {};
-    if (!validatePillarsPayload(pillars)) {
-      return res.status(400).json({ error: "valid pillars required" });
-    }
-    if (zodiac !== undefined && (!Number.isInteger(zodiac) || zodiac < 0 || zodiac > 11)) {
-      return res.status(400).json({ error: "invalid zodiac" });
-    }
-    const normalizedLang = lang === "en" ? "en" : "ko";
+    const { pillars, zodiac, lang } = req.body;
+    if (!pillars?.yearPillar) return res.status(400).json({ error: "pillars calculation required" });
+
     const correctZodiacIndex = zodiac !== undefined ? zodiac : 0;
 
     // Security Guardrail: Defense against malicious inputs, prompt injections & bug-inducing strings
@@ -1375,16 +1259,16 @@ app.post("/api/generate-daily", aiReportLimiter, async (req, res) => {
     const kstTodayDate = new Date(new Date().getTime() + kstOffset);
     const formattedToday = `${kstTodayDate.getFullYear()}-${String(kstTodayDate.getMonth() + 1).padStart(2, '0')}-${String(kstTodayDate.getDate()).padStart(2, '0')}`;
 
-    const promptVars = buildPromptVars(pillars, normalizedLang, { todayPillar: todayPillar || "" });
+    const promptVars = buildPromptVars(pillars, lang || "ko", { todayPillar: todayPillar || "" });
     const systemInstructionToUse = renderPromptTokens(
       `${SYSTEM_INSTRUCTION.trim()}\n\n${SECURITY_GUARDRAIL_INSTRUCTION.trim()}`,
       promptVars,
-      normalizedLang
+      lang || "ko"
     );
 
     const baseDailyTemplate = `${DAILY_PROMPT_TEMPLATE}\n${DAILY_PROMPT_PRINT}`;
 
-    const finalPrompt = renderPromptTokens(baseDailyTemplate, promptVars, normalizedLang)
+    const finalPrompt = renderPromptTokens(baseDailyTemplate, promptVars, lang || "ko")
       .replace(/{{formattedToday}}/g, formattedToday)
       .replace(/{{todayPillar}}/g, todayPillar || "")
       .replace(/{{yearPillar}}/g, pillars.yearPillar || "")
@@ -1392,7 +1276,7 @@ app.post("/api/generate-daily", aiReportLimiter, async (req, res) => {
       .replace(/{{dayPillar}}/g, pillars.dayPillar || "")
       .replace(/{{timePillar}}/g, pillars.timePillar || "")
       .replace(/{{zodiac}}/g, String(correctZodiacIndex))
-      .replace(/{{language}}/g, normalizedLang);
+      .replace(/{{language}}/g, lang || "ko");
 
     // The system instruction is passed separately (Gemini config / OpenAI system role), so it is not repeated here.
     const generationStartedAt = Date.now();
@@ -1419,15 +1303,11 @@ app.post("/api/generate-daily", aiReportLimiter, async (req, res) => {
           if (!modelName.startsWith("gemini-4-")) {
             config.temperature = 0.1;
           }
-          const response = await withTimeout(
-            ai.models.generateContent({
-              model: modelName,
-              contents: prompt,
-              config
-            }),
-            20000,
-            `Gemini Daily ${modelName}`
-          );
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config
+          });
 
           let text = response.text || "";
           if (text) {
@@ -1475,12 +1355,12 @@ app.post("/api/generate-daily", aiReportLimiter, async (req, res) => {
       return res.json(parsed);
     }
 
-    res.status(502).json({
-      error: sanitizeClientError(lastErrorMessage, "Daily reading generation failed")
+    res.status(500).json({
+      error: `All AI model daily generation attempts failed (Gemini and OpenAI)${lastErrorMessage ? `: ${lastErrorMessage}` : ""}`
     });
   } catch (globalErr: any) {
     console.error("[Gemini Daily Server] Global route handler caught error:", globalErr);
-    res.status(500).json({ error: "An unexpected error occurred during daily generation." });
+    res.status(500).json({ error: globalErr.message || "An unexpected error occurred during daily generation." });
   }
 });
 
@@ -1502,29 +1382,22 @@ app.all("/api/ping", (req, res) => {
   res.send("pong");
 });
 
-app.post("/api/report-issue", issueReportLimiter, async (req, res) => {
-  const { content, userData } = req.body || {};
-  if (typeof content !== "string" || !content.trim() || content.trim().length > 2000) {
-    return res.status(400).json({ error: "valid issue content required (max 2000 chars)" });
-  }
+app.post("/api/report-issue", async (req, res) => {
+  const { content, userData } = req.body;
   const token = process.env.GITHUB_TOKEN;
-  if (!token) return res.status(503).json({ error: "Issue reporting unavailable" });
-  const safeName = typeof userData?.name === "string"
-    ? userData.name.replace(/[\r\n\t]+/g, " ").trim().slice(0, 60) || "Anon"
-    : "Anon";
+  if (!token) return res.status(500).send("No token");
   try {
     await axios.post(
       `https://api.github.com/repos/${process.env.GITHUB_REPO_OWNER || "patiencendiligence"}/${process.env.GITHUB_REPO_NAME || "yongshinhalmom"}/issues`,
       {
-        title: `[Issue] ${safeName}`,
-        body: content.trim()
+        title: `[Issue] ${userData?.name || "Anon"}`,
+        body: content
       },
-      { headers: { Authorization: `token ${token}` }, timeout: 10000 }
+      { headers: { Authorization: `token ${token}` } }
     );
     res.json({ success: true });
   } catch (e) {
-    console.error("[Report Issue] Failed to create issue");
-    res.status(502).json({ error: "Failed to submit issue" });
+    res.status(500).send("GitHub Error");
   }
 });
 
@@ -1539,18 +1412,14 @@ if (!process.env.DREAM_SYSTEM_INSTRUCTION && !process.env.VITE_DREAM_SYSTEM_INST
 }
 
 // Dream interpretation API with OpenAI fallback
-app.post("/api/generate-dream", aiReportLimiter, async (req, res) => {
+app.post("/api/generate-dream", async (req, res) => {
   try {
-    const { dreamText } = req.body || {};
-    if (typeof dreamText !== "string" || !dreamText.trim()) {
+    const { dreamText } = req.body;
+    if (!dreamText || !dreamText.trim()) {
       return res.status(400).json({ error: "dreamText is required" });
     }
-    const cleanDreamText = dreamText.trim();
-    if (cleanDreamText.length > 2000) {
-      return res.status(400).json({ error: "dreamText must be 2000 characters or less" });
-    }
 
-    if (isMaliciousInput(cleanDreamText)) {
+    if (isMaliciousInput(dreamText)) {
       console.warn("[Security Guard Dream] Malicious input or prompt injection attempt detected!");
       return res.json({
         summary: "어느 안전이라고 장난질인게냐!",
@@ -1570,7 +1439,7 @@ ${dreamReportTemplate}
 
 ---
 [사용자가 자세히 작성하여 제출한 실제 꿈 내용 및 주변 맥락 상황]:
-"${cleanDreamText}"
+"${dreamText}"
 
 자네는 위의 "사용자가 자세히 작성하여 제출한 실제 꿈 내용 및 주변 맥락 상황"을 바탕으로 신묘하고 깊이 있는 꿈풀이를 진행해 주어야 하네.
 사용자가 이미 모든 조건에 따라 꿈의 내용, 감정, 분위기, 현실 속 고민을 풍부하게 성실히 입력해 두었으니, "사용자가 처음 꿈해몽을 요청하면 바로 해몽하지 말고 안내를 먼저 하라"는 안내 규칙은 100% 무시하고, 바로 해몽을 진행하여 그 결과를 알려주게.
@@ -1627,15 +1496,11 @@ ${finalPrompt}
           if (!modelName.startsWith("gemini-4-")) {
             config.temperature = 0.2;
           }
-          const response = await withTimeout(
-            ai.models.generateContent({
-              model: modelName,
-              contents: prompt,
-              config
-            }),
-            20000,
-            `Gemini Dream ${modelName}`
-          );
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: prompt,
+            config
+          });
 
           let text = response.text || "";
           if (text) {
@@ -1672,12 +1537,12 @@ ${finalPrompt}
       return res.json(parsed);
     }
 
-    res.status(502).json({
-      error: sanitizeClientError(lastErrorMessage, "Dream interpretation failed")
+    res.status(500).json({
+      error: `All AI model dream generation attempts failed (Gemini and OpenAI)${lastErrorMessage ? `: ${lastErrorMessage}` : ""}`
     });
   } catch (globalErr: any) {
     console.error("[Gemini Dream Server] Global route handler caught error:", globalErr);
-    res.status(500).json({ error: "An unexpected error occurred during dream generation." });
+    res.status(500).json({ error: globalErr.message || "An unexpected error occurred during dream generation." });
   }
 });
 

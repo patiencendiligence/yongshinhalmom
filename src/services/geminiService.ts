@@ -1,6 +1,5 @@
 import { Language } from "../lib/translations";
 import { getManseRyeok } from "../lib/manseRyeok";
-import { getFreshAccessToken } from "../lib/supabase";
 import type { DeepProgress } from "../lib/deepRunner";
 
 const HANJA_TO_KOREAN: Record<string, string> = {
@@ -85,15 +84,9 @@ export async function getReport(userData: {
     ? manse.zodiac
     : ((parseInt(userData.birthDate.split('-')[0]) - 1924) % 12);
 
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (level === "detailed") {
-    const token = await getFreshAccessToken().catch(() => null);
-    if (token) headers.Authorization = `Bearer ${token}`;
-  }
-
   const response = await fetch("/api/generate-report", {
     method: "POST",
-    headers,
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ 
       pillars, 
       zodiac: correctZodiacIndex, 

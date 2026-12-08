@@ -262,6 +262,7 @@ export default function DreamModal({ isOpen, onClose, lang }: DreamModalProps) {
                       onChange={(e) => setDreamText(e.target.value)}
                       disabled={isInterpreting}
                       rows={6}
+                      maxLength={2000}
                       placeholder={
                         lang === "ko"
                           ? "위 안내에 따라 꿈속 분위기, 기억에 남는 사물, 최근의 현실 고민 등을 자유롭고 상세하게 적어주시게나..."
@@ -269,6 +270,9 @@ export default function DreamModal({ isOpen, onClose, lang }: DreamModalProps) {
                       }
                       className="w-full bg-white/[0.03] border border-white/20 p-4 font-sans text-sm text-white placeholder-white/30 focus:outline-none focus:border-white/50 transition-all rounded-none resize-none leading-relaxed"
                     />
+                    <div className="text-right text-[10px] text-white/30">
+                      {dreamText.length}/2000
+                    </div>
                   </div>
 
                   {/* Error Notification */}
@@ -384,7 +388,7 @@ export default function DreamModal({ isOpen, onClose, lang }: DreamModalProps) {
                     >
                       {lang === "ko" ? "닫기" : "Close"}
                     </button>
-                    {process.env.NODE_ENV !== "production" && (
+                    {import.meta.env.DEV && (
                       <button
                         onClick={handleResetForTesting}
                         className="text-[9px] text-white/20 hover:text-white/40 transition-all font-mono uppercase tracking-widest self-center py-2"

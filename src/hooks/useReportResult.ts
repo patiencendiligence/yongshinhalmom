@@ -426,8 +426,7 @@ export function useReportResult({
     };
   }, [isCheckingPayment, user, isCurrentlyPaid, reportHash, report.level, checkPaymentStatus, triggerUpgradeOnce, viewMode, lang]);
 
-  const isAdmin = user?.email === 'patiencendiligence@gmail.com' || user?.email === 'test@example.com';
-  const isPremiumUser = isCurrentlyPaid || isAdmin;
+  const isPremiumUser = isCurrentlyPaid;
   const displayDetailed = isPremiumUser && report.level === 'detailed';
   const manseRyeok = useMemo(() => {
     if (!userData?.birthDate) return { full: "" };

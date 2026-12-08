@@ -148,11 +148,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       // Global premium status check (optional fallback)
       const isPaidOnServer = await getPaymentStatus(u.id);
-      const isPremium = isPaidOnServer || u.email === 'patiencendiligence@gmail.com';
       setProfile({
         uid: u.id,
         email: u.email || "",
-        isPremium
+        isPremium: isPaidOnServer
       });
     } catch (error) {
       console.error("Error fetching profile:", error);
@@ -171,10 +170,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isPaid: reportHash ? storageService.isLocalPaid(reportHash) : false,
         error: "LOGIN_REQUIRED",
       };
-    }
-    if (user.email === 'patiencendiligence@gmail.com' || user.email === 'test@example.com') {
-      console.log("[AuthContext] Admin user detected, returning true");
-      return { isPaid: true };
     }
 
     try {

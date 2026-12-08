@@ -159,10 +159,9 @@ export function useReportFlow(
     const hasCustomQuestion = !!(activeData.customQuestion && activeData.customQuestion.trim());
     
     try {
-      const isAdmin = user?.email === 'patiencendiligence@gmail.com' || user?.email === 'test@example.com';
       const reportHash = getReportHash(activeData);
       const localPaid = storageService.isLocalPaid(reportHash);
-      let isKnownPaid = isAdmin || localPaid || !!profile?.isPremium;
+      let isKnownPaid = localPaid || !!profile?.isPremium;
 
       if (level === 'detailed') {
         console.log("[Flow] [Detailed] Checking payment status...");

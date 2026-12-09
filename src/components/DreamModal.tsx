@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { X, Moon, Sparkles, AlertCircle, Calendar, Scroll, HeartPulse, ShieldAlert, Sparkle } from "lucide-react";
 import { Language } from "../lib/translations";
+import { hasUnsafeInput, stripUnsafeInput } from "../lib/inputSanitizer";
 
 interface DreamModalProps {
   isOpen: boolean;
@@ -57,7 +58,16 @@ export default function DreamModal({ isOpen, onClose, lang }: DreamModalProps) {
     }
   }, [isOpen]);
 
+  const unsafeInputNotice =
+    lang === "ko"
+      ? "HTML 태그나 스크립트는 입력할 수 없습니다."
+      : "HTML tags and scripts are not allowed.";
+
   const handleInterpret = async () => {
+    if (hasUnsafeInput(dreamText)) {
+      setError(unsafeInputNotice);
+      return;
+    }
     if (!dreamText.trim()) {
       setError(lang === "ko" ? "꿈 내용을 입력해 주게나." : "Please enter your dream.");
       return;
@@ -259,7 +269,11 @@ export default function DreamModal({ isOpen, onClose, lang }: DreamModalProps) {
                     </label>
                     <textarea
                       value={dreamText}
-                      onChange={(e) => setDreamText(e.target.value)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (hasUnsafeInput(raw)) setError(unsafeInputNotice);
+                        setDreamText(stripUnsafeInput(raw));
+                      }}
                       disabled={isInterpreting}
                       rows={6}
                       placeholder={

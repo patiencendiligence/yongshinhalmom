@@ -3,6 +3,7 @@ import { motion } from "motion/react";
 import { User, Calendar, Clock, MapPin, CheckCircle2, ArrowRight } from "lucide-react";
 
 import { Language, translations } from "../lib/translations";
+import { hasUnsafeInput, stripUnsafeInput } from "../lib/inputSanitizer";
 
 interface InputFormProps {
   onSubmit: (data: any) => void;
@@ -71,9 +72,19 @@ export default function InputForm({ onSubmit, initialData, lang, onLoadSavedQna 
     setErrorMsg(null);
   };
 
+  const unsafeInputNotice =
+    lang === "ko"
+      ? "HTML 태그나 스크립트는 입력할 수 없습니다."
+      : "HTML tags and scripts are not allowed.";
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (hasUnsafeInput(formData.birthPlace) || hasUnsafeInput(formData.customQuestion)) {
+      setErrorMsg(unsafeInputNotice);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
     if (!formData.birthDate || !formData.birthPlace) {
       setErrorMsg(t.missingFields);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -90,7 +101,11 @@ export default function InputForm({ onSubmit, initialData, lang, onLoadSavedQna 
       return;
     }
 
-    onSubmit(formData);
+    onSubmit({
+      ...formData,
+      birthPlace: stripUnsafeInput(formData.birthPlace),
+      customQuestion: stripUnsafeInput(formData.customQuestion),
+    });
   };
 
   return (
@@ -147,7 +162,11 @@ export default function InputForm({ onSubmit, initialData, lang, onLoadSavedQna 
             placeholder={t.placePlaceholder}
             className="w-full bg-transparent border-b border-ink-black/15 dark:border-white/10 px-0 py-4 outline-none focus:border-ink-black dark:focus:border-white transition-all font-serif text-3xl text-ink-black dark:text-white placeholder:text-ink-black/12 dark:placeholder:text-white/12"
             value={formData.birthPlace}
-            onChange={(e) => setFormData({ ...formData, birthPlace: e.target.value })}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (hasUnsafeInput(raw)) setErrorMsg(unsafeInputNotice);
+              setFormData({ ...formData, birthPlace: stripUnsafeInput(raw) });
+            }}
           />
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-16 pt-4">
@@ -278,7 +297,11 @@ export default function InputForm({ onSubmit, initialData, lang, onLoadSavedQna 
                 className="w-full bg-white/50 dark:bg-black/50 border border-ink-black/10 dark:border-white/10 p-4 outline-none focus:border-purple-500 dark:focus:border-holo-cyan transition-all font-sans text-sm text-ink-black dark:text-white h-[100px] resize-none"
                 placeholder={lang === "ko" ? "예: 제가 올해 새로운 일이나 이직을 시도해보면 좋을지 조언해주십시오." : "e.g., I wonder if this is a good year for me to start a new business or shift careers."}
                 value={formData.customQuestion}
-                onChange={(e) => setFormData({ ...formData, customQuestion: e.target.value })}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  if (hasUnsafeInput(raw)) setErrorMsg(unsafeInputNotice);
+                  setFormData({ ...formData, customQuestion: stripUnsafeInput(raw) });
+                }}
                 maxLength={200}
               />
               <div className="text-right text-[10px] text-ink-black/30 dark:text-white/20">

@@ -10,6 +10,7 @@ import { getManseRyeok } from "../lib/manseRyeok";
 import { getStrongestElementFromReport } from "../utils/sajuUtils";
 import { AppState } from "./MainApp";
 import { useIdleMutter } from "../hooks/useIdleMutter";
+import { hasUnsafeInput, stripUnsafeInput } from "../lib/inputSanitizer";
 
 type FaceKey = "idle" | "smile" | "worry" | "wow" | "angry" | "spark";
 type GameSubView = "HOME" | "CHOOSE" | "FORM" | "DREAM";
@@ -535,9 +536,19 @@ export default function MobileGameUI({
     setSubView("DREAM");
   };
 
+  const unsafeInputNotice =
+    lang === "ko"
+      ? "태그나 스크립트는 입력할 수 없다네."
+      : "HTML tags and scripts are not allowed.";
+
   const handleSubmitDream = async () => {
     dreamErrorRef.current = false;
-    const trimmed = dreamText.trim();
+    if (hasUnsafeInput(dreamText)) {
+      triggerTempFace("angry", 1800);
+      speak(unsafeInputNotice);
+      return;
+    }
+    const trimmed = stripUnsafeInput(dreamText).trim();
     if (trimmed.length < 10) {
       triggerTempFace("angry", 1800);
       speak(
@@ -612,6 +623,12 @@ export default function MobileGameUI({
     e.preventDefault();
     clearFlowError();
 
+    if (hasUnsafeInput(nameInput) || hasUnsafeInput(birthPlace) || hasUnsafeInput(customQuestion)) {
+      triggerTempFace("angry", 1800);
+      speak(unsafeInputNotice);
+      return;
+    }
+
     if (!birthDate) {
       triggerTempFace("angry", 1600);
       speak(tx("생년월일을 입력해야 풀어볼 수 있네."));
@@ -636,14 +653,14 @@ export default function MobileGameUI({
     }
 
     onSubmitForm({
-      name: nameInput.trim(),
+      name: stripUnsafeInput(nameInput).trim(),
       birthDate,
       birthTime: unknownTime ? "" : birthTime,
       isLunar,
       gender,
-      birthPlace: birthPlace.trim() || (lang === "en" ? "Seoul" : "서울"),
+      birthPlace: stripUnsafeInput(birthPlace).trim() || (lang === "en" ? "Seoul" : "서울"),
       targetYear,
-      customQuestion: isAskingQuestion ? customQuestion.trim() : "",
+      customQuestion: isAskingQuestion ? stripUnsafeInput(customQuestion).trim() : "",
     });
   };
 
@@ -964,7 +981,14 @@ export default function MobileGameUI({
                   autoComplete="off"
                   placeholder={tx("예: 나")}
                   value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (hasUnsafeInput(raw)) {
+                      triggerTempFace("angry", 1500);
+                      speak(unsafeInputNotice);
+                    }
+                    setNameInput(stripUnsafeInput(raw));
+                  }}
                 />
               </div>
 
@@ -1058,7 +1082,14 @@ export default function MobileGameUI({
                     type="text"
                     placeholder={tx("예: 서울")}
                     value={birthPlace}
-                    onChange={(e) => setBirthPlace(e.target.value)}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (hasUnsafeInput(raw)) {
+                        triggerTempFace("angry", 1500);
+                        speak(unsafeInputNotice);
+                      }
+                      setBirthPlace(stripUnsafeInput(raw));
+                    }}
                   />
                 </div>
 
@@ -1120,7 +1151,14 @@ export default function MobileGameUI({
                           : "e.g., Is this a good year to change careers?"
                       }
                       value={customQuestion}
-                      onChange={(e) => setCustomQuestion(e.target.value)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (hasUnsafeInput(raw)) {
+                          triggerTempFace("angry", 1500);
+                          speak(unsafeInputNotice);
+                        }
+                        setCustomQuestion(stripUnsafeInput(raw));
+                      }}
                     />
                     <div className="text-right text-xs opacity-60 mt-1">
                       {customQuestion.length}/200
@@ -1178,7 +1216,14 @@ export default function MobileGameUI({
                     <textarea
                       id="game-dr"
                       value={dreamText}
-                      onChange={(e) => setDreamText(e.target.value)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (hasUnsafeInput(raw)) {
+                          triggerTempFace("angry", 1500);
+                          speak(unsafeInputNotice);
+                        }
+                        setDreamText(stripUnsafeInput(raw));
+                      }}
                       placeholder={
                         lang === "ko"
                           ? "꿈속 분위기, 기억에 남는 장면이나 사물, 최근 고민을 편히 적어보게..."
